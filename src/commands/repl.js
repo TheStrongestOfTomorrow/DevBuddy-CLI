@@ -7,9 +7,12 @@
 //   /switch-provider  → pick or switch provider with model selection
 //   /key <name>       → switch named API key
 //   /compact          → compress chat context with AI summary & preserve files/state
+//   /theme <name>     → switch UI theme live (dark | light | auto)   [v1.4.0]
+//   /export [file]    → export the chat as Markdown                  [v1.4.0]
+//   /new              → start a fresh chat without leaving the REPL  [v1.4.0]
 
 import { createChat, getChat, saveChat, appendMessage, listChats, deleteChat, branchChat, exportChatAsMarkdown } from "../chat/store.js";
-import { complete, completeStream, isOnboarded, isAuthenticated, getActiveProvider, getActiveModel, warnRateLimit, PROVIDERS, PROVIDER_IDS, getActiveProviderId, fetchProviderModels } from "../ai/providers.js";
+import { complete, completeStream, isOnboarded, isAuthenticated, getActiveProvider, getActiveModel, warnRateLimit, PROVIDERS, PROVIDER_IDS, getActiveProviderId, getProviderKey, fetchProviderModels } from "../ai/providers.js";
 import { loadDevbuddyMd, findDevbuddyMd, systemPromptSuffix } from "../prompt.js";
 import { loadConfig, saveConfig, setActiveProvider, setProviderModel, getNamedKeys, selectNamedKey } from "../store.js";
 import { writeFileSync, existsSync } from "node:fs";
@@ -26,6 +29,19 @@ export const SLASH_COMMANDS = [
   { cmd: "/switch-provider", desc: "interactive provider & model switch" },
   { cmd: "/key",             desc: "switch active named API key (/key <name>)" },
   { cmd: "/compact",         desc: "compress context window with AI summary" },
+  { cmd: "/theme",           desc: "switch UI theme (dark | light | auto)" },
+  { cmd: "/export",          desc: "export chat as Markdown (/export [file])" },
+  { cmd: "/new",             desc: "start a fresh chat (keeps the old one saved)" },
+];
+
+const SLASH_DESC = Object.fromEntries(SLASH_COMMANDS.map((c) => [c.cmd.slice(1), c.desc]));
+
+// /help is grouped so the growing command list stays scannable.
+const HELP_GROUPS = [
+  ["session",           ["help", "mode", "theme", "new", "save", "clear", "exit", "quit"]],
+  ["chat",              ["reset", "compact", "summary", "export", "branch", "title", "history", "cost", "context", "system"]],
+  ["model & provider",  ["model", "provider", "switch-provider", "key", "agents", "thinking"]],
+  ["agent",             ["agent", "chat"]],
 ];
 
 function requireOnboarding() {
@@ -59,34 +75,36 @@ function estimateTokens(messages) {
 
 function renderWelcome(chat, { model, devbuddyMd, cfg, mode, yolo, thinking }) {
   ui.blank();
-  ui.title("╭─ devbuddy ────────────────────────────");
-  ui.muted(`│`);
-  ui.muted(`│  chat:   ${chat.title}`);
-  ui.muted(`│  id:     ${chat.id}`);
-  ui.muted(`│  scope:  ${chat.scope}${chat.scopePath ? ` (${chat.scopePath})` : ""}`);
-  ui.muted(`│  model:  ${model}`);
-  ui.muted(`│  prov:   ${cfg.provider || "(none)"}`);
-  if (cfg.activeKeyName) {
-    ui.muted(`│  key:    ${cfg.activeKeyName}`);
-  }
-  ui.muted(`│  mode:   ${mode === "agent" ? ui.theme.warn("AGENT" + (yolo ? " (yolo)" : "")) : "chat"}${thinking ? ui.theme.accent(" + thinking") : ""}`);
-  if (devbuddyMd) {
-    ui.muted(`│  ctx:    ${devbuddyMd.path}`);
-  }
-  ui.muted(`│`);
-  ui.muted(`│  type your message. Tab/→ to accept suggestion.`);
-  ui.muted(`│  /agent to switch to agent mode, /chat to switch back, /help for all.`);
-  ui.muted("╰────────────────────────────────────────");
+  const modeLabel = mode === "agent"
+    ? ui.theme.warn("AGENT" + (yolo ? " (yolo)" : ""))
+    : ui.theme.accent("chat");
+  const lines = [
+    `${ui.theme.key("chat")}   ${chat.title}`,
+    `${ui.theme.key("id")}     ${ui.theme.muted(chat.id)}`,
+    `${ui.theme.key("scope")}  ${chat.scope}${chat.scopePath ? ui.theme.muted(` (${chat.scopePath})`) : ""}`,
+    `${ui.theme.key("model")}  ${model}`,
+    `${ui.theme.key("prov")}   ${cfg.provider || "(none)"}${cfg.activeKeyName ? ui.theme.muted(` · key: ${cfg.activeKeyName}`) : ""}`,
+    `${ui.theme.key("mode")}   ${modeLabel}${thinking ? ui.theme.accent(" + thinking") : ""}`,
+  ];
+  if (devbuddyMd) lines.push(`${ui.theme.key("ctx")}    ${ui.theme.muted(devbuddyMd.path)}`);
+  lines.push("");
+  lines.push(ui.theme.muted("type your message · Tab/→ accept suggestion · ↑/↓ history"));
+  lines.push(ui.theme.muted("/agent ↔ /chat switch modes · /help all commands"));
+  ui.box(lines, { title: `devbuddy v${ui.getVersion()}`, width: 68 });
   ui.blank();
 }
 
 function renderHelp(mode) {
   ui.blank();
   ui.heading("slash commands");
-  for (const c of SLASH_COMMANDS) {
-    const active = (c.cmd === "/agent" && mode === "agent") || (c.cmd === "/chat" && mode === "chat");
-    const mark = active ? ui.theme.ok("→") : " ";
-    console.log(`  ${mark} ${ui.theme.value(c.cmd.padEnd(18))} ${ui.theme.muted(c.desc)}`);
+  for (const [group, cmds] of HELP_GROUPS) {
+    ui.muted(`  ${group}`);
+    for (const name of cmds) {
+      const cmd = "/" + name;
+      const active = (cmd === "/agent" && mode === "agent") || (cmd === "/chat" && mode === "chat");
+      const mark = active ? ui.theme.ok("→") : " ";
+      console.log(`    ${mark} ${ui.theme.value(ui.padDisplay(cmd, 18))} ${ui.theme.muted(SLASH_DESC[name] || "")}`);
+    }
   }
   ui.blank();
   ui.muted(`current mode: ${mode}`);
@@ -173,7 +191,7 @@ async function performCompaction(chat, { modelOverride, cfg }) {
 // --- Main unified REPL loop ---
 
 export async function runUnifiedRepl({ chat: initialChat, opts = {} }) {
-  const cfg = loadConfig();
+  let cfg = loadConfig();
   let mode = opts.mode || "chat";        // 'chat' | 'agent'
   let yolo = !!opts.yolo;
   let thinking = false;                   // thinking mode (step-by-step reasoning)
@@ -202,7 +220,7 @@ export async function runUnifiedRepl({ chat: initialChat, opts = {} }) {
     const promptPrefix = mode === "agent"
       ? `${ui.theme.warn("[agent]")} ${ui.theme.accent("> ")}`
       : ui.theme.accent("> ");
-    const input = await readlineWithSuggest(promptPrefix + ui.theme.muted(""), history);
+    const input = await readlineWithSuggest(promptPrefix, history, { commands: SLASH_COMMANDS });
     if (input === null) {
       saveChat(chat);
       ui.ok("chat saved. bye.");
@@ -235,6 +253,15 @@ export async function runUnifiedRepl({ chat: initialChat, opts = {} }) {
           ui.ok(`saved (${chat.messages.length} messages).`);
           continue;
 
+        case "new": {
+          saveChat(chat);
+          chat = createChat({ scope: chat.scope, cwd: chat.scopePath });
+          history.length = 0;
+          ui.ok(`new chat started: ${chat.id}`);
+          renderWelcome(chat, { model: modelOverride, devbuddyMd, cfg, mode, yolo, thinking });
+          continue;
+        }
+
         case "reset":
           chat.messages = [];
           saveChat(chat);
@@ -245,26 +272,67 @@ export async function runUnifiedRepl({ chat: initialChat, opts = {} }) {
           await performCompaction(chat, { modelOverride, cfg });
           continue;
 
+        case "export": {
+          saveChat(chat);
+          const target = argStr || `devbuddy-chat-${chat.id}.md`;
+          const res = exportChatAsMarkdown(chat.id, { cwd: chat.scopePath });
+          if (!res) { ui.error("could not export chat."); continue; }
+          try {
+            writeFileSync(target, res.markdown, "utf8");
+            ui.ok(`exported ${chat.messages.length} message(s) → ${target}`);
+          } catch (e) {
+            ui.error(`export failed: ${e.message}`);
+          }
+          continue;
+        }
+
+        case "theme": {
+          const name = (rest[0] || "").toLowerCase();
+          if (!name) {
+            ui.muted(`theme: ${ui.getThemeName()} (rendering: ${ui.getResolvedTheme()})`);
+            ui.muted("usage: /theme dark | light | auto");
+            continue;
+          }
+          if (!["dark", "light", "auto"].includes(name)) {
+            ui.error(`unknown theme '${name}'. valid: dark | light | auto`);
+            continue;
+          }
+          cfg = loadConfig();
+          cfg.theme = name;
+          saveConfig(cfg);
+          ui.applyTheme(name);
+          ui.ok(`theme set to ${name} (rendering: ${ui.getResolvedTheme()}).`);
+          continue;
+        }
+
         case "provider":
         case "switch-provider": {
           const provId = rest[0];
           if (provId) {
-            if (!PROVIDERS[provId]) {
+            const p = PROVIDERS[provId];
+            if (!p) {
               ui.error(`Unknown provider '${provId}'. Available: ${PROVIDER_IDS.join(", ")}`);
               continue;
             }
             setActiveProvider(provId);
-            const p = PROVIDERS[provId];
-            modelOverride = p.defaultModel;
+            cfg = loadConfig();
+            // Restore the model saved for that provider, not just the default.
+            modelOverride = cfg.providers?.[provId]?.model || p.defaultModel;
+            chat.provider = provId;
             chat.model = modelOverride;
             saveChat(chat);
-            ui.ok(`Switched to provider '${p.name}' (${provId}). Model set to: ${modelOverride}`);
+            ui.ok(`Switched to provider '${p.name}' (${provId}). Model: ${modelOverride}`);
+            if (provId !== "ollama" && !getProviderKey(provId)) {
+              ui.warn(`No API key set for ${p.name} — add one with: devbuddy auth set <key>`);
+            }
           } else {
             ui.heading("Available Providers");
             for (const id of PROVIDER_IDS) {
               const p = PROVIDERS[id];
               const mark = id === getActiveProviderId() ? ui.theme.ok("→") : " ";
-              console.log(`  ${mark} ${ui.theme.value(id.padEnd(14))} ${p.name}`);
+              const hasKey = id === "ollama" || Boolean(getProviderKey(id));
+              const keyMark = hasKey ? ui.theme.ok("✓") : ui.theme.muted("·");
+              console.log(`  ${mark} ${keyMark} ${ui.theme.value(ui.padDisplay(id, 14))} ${p.name}`);
             }
             ui.muted("Usage: /provider <id>  (e.g. /provider openai)");
           }
@@ -272,23 +340,36 @@ export async function runUnifiedRepl({ chat: initialChat, opts = {} }) {
         }
 
         case "key": {
+          cfg = loadConfig();
           if (!argStr) {
             const keys = getNamedKeys();
             ui.heading("Named API Keys");
             for (const [kName, kObj] of Object.entries(keys)) {
               const mark = kName === cfg.activeKeyName ? ui.theme.ok("→") : " ";
-              console.log(`  ${mark} ${ui.theme.value(kName.padEnd(16))} [${kObj.provider || "any"}]`);
+              console.log(`  ${mark} ${ui.theme.value(ui.padDisplay(kName, 16))} [${kObj.provider || "any"}]`);
             }
             ui.muted("Usage: /key <name>  (or /key clear to unselect)");
             continue;
           }
           if (argStr === "clear") {
             selectNamedKey(null);
+            cfg = loadConfig();
             ui.ok("Active named key cleared.");
           } else {
             try {
               selectNamedKey(argStr);
+              cfg = loadConfig();
               ui.ok(`Active named key set to '${argStr}'.`);
+              // selectNamedKey may also switch the provider — keep the
+              // session's model + chat metadata in sync with it.
+              const named = cfg.namedKeys?.[argStr];
+              if (named?.provider && PROVIDERS[named.provider]) {
+                modelOverride = cfg.providers?.[named.provider]?.model || PROVIDERS[named.provider].defaultModel;
+                chat.provider = named.provider;
+                chat.model = modelOverride;
+                saveChat(chat);
+                ui.muted(`  provider: ${named.provider} · model: ${modelOverride}`);
+              }
             } catch (e) {
               ui.error(e.message);
             }
@@ -328,7 +409,10 @@ export async function runUnifiedRepl({ chat: initialChat, opts = {} }) {
           continue;
 
         case "mode":
-          ui.muted(`current mode: ${mode}${mode === "agent" && yolo ? " (yolo)" : ""}${thinking ? " (thinking)" : ""}`);
+          ui.kv("mode", `${mode}${mode === "agent" && yolo ? " (yolo)" : ""}${thinking ? " + thinking" : ""}`);
+          ui.kv("provider", `${getActiveProviderId()}${cfg.activeKeyName ? ` · key: ${cfg.activeKeyName}` : ""}`);
+          ui.kv("model", modelOverride);
+          ui.kv("theme", `${ui.getThemeName()} (rendering: ${ui.getResolvedTheme()})`);
           continue;
 
         case "thinking":
@@ -423,12 +507,12 @@ export async function runUnifiedRepl({ chat: initialChat, opts = {} }) {
           const activeId = getActiveProviderId();
           for (const id of PROVIDER_IDS) {
             const p = PROVIDERS[id];
-            const hasKey = cfg.providers?.[id]?.apiKey;
+            const hasKey = id === "ollama" || Boolean(getProviderKey(id));
             const mark = id === activeId ? ui.theme.ok("→") : " ";
             const key = hasKey ? ui.theme.ok("✓") : ui.theme.muted("·");
             const tag = p.free ? ui.theme.ok("(free)") : ui.theme.muted("(paid)");
-            console.log(`  ${mark} ${key} ${id.padEnd(12)} ${tag} ${p.name}`);
-            ui.muted(`        models: ${p.models.slice(0, 3).join(", ")}${p.models.length > 3 ? "…" : ""}`);
+            console.log(`  ${mark} ${key} ${ui.padDisplay(id, 12)} ${tag} ${p.name}`);
+            ui.muted(`        models: ${(p.models || [p.defaultModel]).slice(0, 3).join(", ")}${(p.models || []).length > 3 ? "…" : ""}`);
           }
           ui.blank();
           continue;
@@ -460,12 +544,20 @@ export async function runUnifiedRepl({ chat: initialChat, opts = {} }) {
       content: m.content,
     }));
 
+    // v1.4.0 fix: the spinner used to keep painting over the streamed reply
+    // (and its final clear erased the last line). Now it stops the instant
+    // the first token arrives, then the reply streams untouched.
     const spinner = new ui.Spinner("thinking");
     spinner.start();
+    let streaming = false;
+    const beginOutput = () => {
+      if (streaming) return;
+      streaming = true;
+      spinner.stop();
+      process.stdout.write(`  ${ui.theme.value("ai")} ${ui.theme.muted("·")} `);
+    };
 
     try {
-      ui.blank();
-      process.stdout.write(`  ${ui.theme.value("ai")} ${ui.theme.muted("·")} `);
       const reply = await completeStream(null, {
         messages: [
           { role: "system", content: baseSystem },
@@ -473,14 +565,22 @@ export async function runUnifiedRepl({ chat: initialChat, opts = {} }) {
         ],
         model: modelOverride,
         maxTokens: 1024,
-        onToken: (chunk) => process.stdout.write(chunk),
+        onToken: (chunk) => {
+          beginOutput();
+          process.stdout.write(chunk);
+        },
       });
       spinner.stop();
+      if (!streaming) {
+        beginOutput();
+        process.stdout.write(ui.theme.muted("(empty response)"));
+      }
       ui.blank(); ui.blank();
 
       appendMessage(chat, "assistant", reply);
     } catch (e) {
-      spinner.fail();
+      spinner.stop();
+      if (streaming) ui.blank();
       ui.error(e?.message || String(e));
       chat.messages.pop();
       saveChat(chat);

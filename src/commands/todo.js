@@ -1,7 +1,24 @@
 // `devbuddy todo` — local todo management with priorities.
+// v1.4.0: `edit` + `prio` subcommands, `list --json`, and invalid priorities
+// are rejected instead of silently downgraded to medium.
 
 import { loadTodos, saveTodos } from "../store.js";
 import * as ui from "../ui.js";
+
+const PRIORITIES = ["high", "medium", "low"];
+
+function findTodo(todos, id) {
+  const num = parseInt(id, 10);
+  return todos.find((x) => x.id === num) || null;
+}
+
+function requirePriority(level) {
+  if (!PRIORITIES.includes(level)) {
+    ui.error(`invalid priority '${level}'. valid: ${PRIORITIES.join(" | ")}`);
+    process.exit(1);
+  }
+  return level;
+}
 
 const PRIORITY_LABEL = {
   high:   { label: "high",   color: (s) => ui.theme.err(s) },
@@ -80,9 +97,7 @@ export function register(program) {
       const t = {
         id: nextId(todos),
         text,
-        priority: ["high", "medium", "low"].includes(opts.priority)
-          ? opts.priority
-          : "medium",
+        priority: requirePriority(opts.priority),
         done: false,
         createdAt: new Date().toISOString(),
       };
@@ -97,11 +112,47 @@ export function register(program) {
     .option("--all", "Show completed todos too (default).")
     .option("--open", "Only show open todos.")
     .option("--done", "Only show completed todos.")
+    .option("--json", "Output the todo list as JSON (scripts / pipes).")
     .action((opts) => {
       let todos = loadTodos();
       if (opts.open) todos = todos.filter((t) => !t.done);
       else if (opts.done) todos = todos.filter((t) => t.done);
-      renderTodos(filterAndSort(todos));
+      const sorted = filterAndSort(todos);
+      if (opts.json) {
+        ui.printJson(sorted);
+        return;
+      }
+      renderTodos(sorted);
+    });
+
+  todo
+    .command("edit <id> <text...>")
+    .description("Rewrite a todo's text.")
+    .action((id, parts) => {
+      const text = parts.join(" ").trim();
+      if (!text) { ui.error("todo text is required"); process.exit(1); }
+      const todos = loadTodos();
+      const t = findTodo(todos, id);
+      if (!t) { ui.error(`no todo #${id}`); process.exit(1); }
+      const before = t.text;
+      t.text = text;
+      t.updatedAt = new Date().toISOString();
+      saveTodos(todos);
+      ui.ok(`edited #${t.id}: ${before} → ${t.text}`);
+    });
+
+  todo
+    .command("prio <id> <level>")
+    .description("Change a todo's priority (high | medium | low).")
+    .action((id, level) => {
+      requirePriority(level);
+      const todos = loadTodos();
+      const t = findTodo(todos, id);
+      if (!t) { ui.error(`no todo #${id}`); process.exit(1); }
+      t.priority = level;
+      t.updatedAt = new Date().toISOString();
+      saveTodos(todos);
+      ui.ok(`priority of #${t.id} set to ${level}: ${t.text}`);
     });
 
   todo

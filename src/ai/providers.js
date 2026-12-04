@@ -213,16 +213,26 @@ export function getActiveProvider() {
   return all[id] || all.huggingface || BUILTIN_PROVIDERS.huggingface;
 }
 
-export function getActiveKey() {
+// Resolve the API key for a SPECIFIC provider (v1.4.0).
+// Order: matching named key → stored provider key → env var → ollama dummy.
+// A named key only applies to the provider it was saved for — it used to
+// leak across providers (select an OpenAI key, switch to Groq, and Groq
+// calls were signed with the OpenAI key → 401).
+export function getProviderKey(providerId) {
   const cfg = loadConfig();
+  const id = providerId || getActiveProviderId();
+  const provider = getProvider(id) || BUILTIN_PROVIDERS.huggingface;
   if (cfg.activeKeyName && cfg.namedKeys && cfg.namedKeys[cfg.activeKeyName]) {
-    return cfg.namedKeys[cfg.activeKeyName].key;
+    const named = cfg.namedKeys[cfg.activeKeyName];
+    if (!named.provider || named.provider === id) return named.key;
   }
-  const provider = getActiveProvider();
-  const id = getActiveProviderId();
   const stored = cfg.providers && cfg.providers[id] && cfg.providers[id].apiKey;
   if (id === "ollama") return stored || "ollama";
   return stored || (provider.envVar ? process.env[provider.envVar] : "") || "";
+}
+
+export function getActiveKey() {
+  return getProviderKey(getActiveProviderId());
 }
 
 export function getActiveModel() {
@@ -250,7 +260,8 @@ export function isOnboarded() {
 export async function fetchProviderModels(providerId) {
   const p = getProvider(providerId);
   if (!p) throw new Error(`Provider '${providerId}' not found.`);
-  const key = getActiveKey();
+  // v1.4.0 fix: use the TARGET provider's key, not the active one.
+  const key = getProviderKey(providerId);
   const headers = { "Content-Type": "application/json" };
   if (key) {
     if (p.type.startsWith("anthropic")) {
@@ -283,9 +294,13 @@ export async function fetchProviderModels(providerId) {
 // --- Chat completion dispatch ----------------------------------------------
 
 export async function complete(userPrompt, opts = {}) {
-  const provider = getActiveProvider();
-  const key = getActiveKey();
-  const model = opts.model || getActiveModel();
+  // v1.4.0: opts.provider targets a specific provider (used by `benchmark`,
+  // which used to silently test the ACTIVE provider once per row).
+  const provider = opts.provider ? (getProvider(opts.provider) || getActiveProvider()) : getActiveProvider();
+  const key = opts.provider ? getProviderKey(opts.provider) : getActiveKey();
+  const model = opts.model || (opts.provider
+    ? (loadConfig().providers?.[opts.provider]?.model || provider.defaultModel)
+    : getActiveModel());
 
   if (!key && provider.id !== "ollama") {
     throw new Error(
@@ -546,9 +561,11 @@ export async function completeWithRetry(userPrompt, opts = {}, retries = 2) {
 }
 
 export async function completeStream(userPrompt, opts = {}) {
-  const provider = getActiveProvider();
-  const key = getActiveKey();
-  const model = opts.model || getActiveModel();
+  const provider = opts.provider ? (getProvider(opts.provider) || getActiveProvider()) : getActiveProvider();
+  const key = opts.provider ? getProviderKey(opts.provider) : getActiveKey();
+  const model = opts.model || (opts.provider
+    ? (loadConfig().providers?.[opts.provider]?.model || provider.defaultModel)
+    : getActiveModel());
   const onToken = opts.onToken || (() => {});
 
   if (!key && provider.id !== "ollama") {
@@ -612,7 +629,16 @@ export async function completeStream(userPrompt, opts = {}) {
     throw new Error(`${provider.name} rejected your API key (HTTP ${res.status}).`);
   }
   if (!res.ok) {
-    throw new Error(`${provider.name} API error (HTTP ${res.status})`);
+    // v1.4.0: include the response detail (custom endpoints often explain
+    // the failure in the body — a bare status code was undiagnosable).
+    let detail = "";
+    try {
+      const errBody = await res.json();
+      detail = errBody?.error?.message || errBody?.error || errBody?.message || JSON.stringify(errBody).slice(0, 200);
+    } catch {
+      detail = (await res.text().catch(() => "")) || "";
+    }
+    throw new Error(`${provider.name} API error (HTTP ${res.status})${detail ? `: ${String(detail).slice(0, 200)}` : ""}`);
   }
 
   const reader = res.body.getReader();
@@ -652,7 +678,7 @@ export function warnRateLimit(force = false) {
   if (p.free) {
     ui.warn(
       `${p.name} free tier is rate-limited. If you hit 429 errors, ` +
-      `switch providers via \`devbuddy onboard\` or models via \`devbuddy config set model <name>\`.`
+      `switch providers via \`devbuddy auth switch <id>\` or models via \`devbuddy auth model <name>\`.`
     );
   }
 }

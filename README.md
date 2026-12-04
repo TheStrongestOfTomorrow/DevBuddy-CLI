@@ -1,10 +1,33 @@
 # devbuddy
 
-> **v1.3.0** — AI-powered dev CLI with unified chat + agent REPL, **streaming responses**, **thinking mode toggle**, **DevBuddy as an MCP server**, **phone control (ADB/Shizuku)**, **Ollama support (no API key needed)**, 9 providers, sub-agents, **commit/review/doctor/features** commands, and dual-channel auto-update. Inspired by Gemini CLI, Qwen CLI, OpenClaude, Hermes, Aider, Cline, ClosePaw — still smaller than all of them.
+> **v1.4.0** — AI-powered dev CLI with unified chat + agent REPL, **streaming responses**, **live UI themes (dark/light/auto)**, **thinking mode toggle**, **DevBuddy as an MCP server**, **phone control (ADB/Shizuku)**, **Ollama support (no API key needed)**, 9 providers, sub-agents, **commit/review/doctor/features** commands, and dual-channel auto-update. Inspired by Gemini CLI, Qwen CLI, OpenClaude, Hermes, Aider, Cline, ClosePaw — still smaller than all of them.
 
-[![Version](https://img.shields.io/badge/version-1.3.0-cyan)](#)
+[![Version](https://img.shields.io/badge/version-1.4.0-cyan)](#)
 [![License](https://img.shields.io/badge/license-MIT-blue)](#)
 [![Node](https://img.shields.io/badge/node-%3E%3D18-green)](#)
+
+---
+
+## What's new in v1.4.0
+
+- 🎨 **Live UI themes + refresh** — `devbuddy config set theme dark|light|auto` finally *does* something (the setting existed since v1.0.0 but was never applied). `light` uses darker, saturated colors readable on light terminals; `auto` detects your background. Switch live in the REPL with `/theme <name>`. The whole UI got a refresh: a width-aware welcome banner (borders align even with colored content), grouped `/help`, a richer `/mode`, and a spinner that shows elapsed time.
+- ⌨️ **Fish-style ↑/↓ history** in the REPL input line — walk previous messages while keeping your current draft. **Ctrl-C clears the line** instead of killing the session, and **Ctrl-C/Ctrl-D on an empty line save the chat before exiting** (they used to `process.exit()` mid-read and lose it).
+- 📤 **REPL `/export [file]` + `/new`** — export the current chat as Markdown without leaving the session, or start a fresh chat (the old one stays saved).
+- 📎 **`devbuddy ask` context attachments** — pipe logs straight in (`cat error.log | devbuddy ask "why does this fail?"`, auto-detected) and attach files with `--file <path>` (repeatable). `--json` now really outputs JSON.
+- ✅ **`devbuddy todo edit/prio` + `--json`** — rewrite a todo (`todo edit 3 new text`), change its priority (`todo prio 3 high`), and pipe the list (`todo list --json`). Invalid priorities are rejected instead of silently downgraded.
+- 🛡️ **`experimentalCommandGuard` is real now** — enable it and dangerous agent commands (`run_shell`) always preview + confirm, **even under `--yolo`**. The flag shipped in v1.3.0 but was never wired up.
+- 🧪 **`npm test` is a real test suite** — 29 offline end-to-end checks against a local mock provider (isolated HOME, no API keys, no internet).
+
+### 🛠️ Bug-fix sweep
+
+- 🌊 **Streaming replies are no longer corrupted** — the REPL spinner used to paint over streamed tokens and erase the last line of the reply. It now stops the instant the first token arrives.
+- 🎯 **`devbuddy benchmark` actually benchmarks each provider** — it used to hit the *active* provider once per row. Every row now targets its own provider with its own key and model.
+- 🔑 **Named keys no longer leak across providers** — a selected named key was used for *every* provider (wrong key → 401). Keys now only apply to the provider they were saved for; `/provider` switching restores that provider's saved model and warns when no key is set.
+- 🐛 **`edit_file` no longer corrupts `$`-patterns** — `$&`, `` $` ``, `$'`, `$$` in replacement text were interpreted as regex substitution patterns and mangled code. Replacements are literal now.
+- 🧯 **Safer config & chats** — `config import` validates and merges instead of silently corrupting settings; `config export` warns about plaintext keys; chat IDs can't traverse out of the chats directory; piped REPL input no longer hangs or drops lines.
+- 🧹 **Smaller fixes** — `ask --json` emits JSON; slash auto-suggest covers all REPL commands; `completeStream` errors include the response detail; `hr()` prints in no-color mode; help shows the real version; `install.sh` exits when Node/npm are missing; `web_fetch` sends the real version.
+
+See [CHANGELOG.md](./CHANGELOG.md) for the full list.
 
 ---
 
@@ -27,7 +50,7 @@ If your installation is stuck on v1.1.3 or an older version where auto-update no
    npm uninstall -g devbuddy
    ```
 
-2. **Re-install the latest v1.3.0 release from GitHub:**
+2. **Re-install the latest v1.4.0 release from GitHub:**
    ```bash
    npm install -g TheStrongestOfTomorrow/DevBuddy-CLI
    ```
@@ -166,6 +189,8 @@ devbuddy
 
 # 4. One-shot commands (all streaming)
 devbuddy ask "what is a closure?"
+cat error.log | devbuddy ask "why does this fail?"   # pipe context in (v1.4.0)
+devbuddy ask "review this" --file src/app.js         # attach a file (v1.4.0)
 devbuddy commit               # generate commit message from git diff
 devbuddy review               # AI code review on staged changes
 devbuddy doctor               # diagnose setup issues
@@ -241,17 +266,31 @@ devbuddy chat rm <id>                  # delete
 ```
 
 **In-REPL slash commands:**
-- `/help` — show available commands
+- `/help` — show available commands (grouped: session / chat / model & provider / agent)
 - `/exit` or `/quit` — save and exit
 - `/clear` — clear screen
 - `/save` — force-save
+- `/new` — start a fresh chat in the same scope (v1.4.0; the old one stays saved)
+- `/export [file]` — export the chat as Markdown (v1.4.0; default `devbuddy-chat-<id>.md`)
 - `/summary` — AI generates a 1-paragraph summary of the chat so far
-- `/model <name>` — switch model for subsequent turns
+- `/compact` — AI compresses the context window, archiving raw history locally
+- `/model <name>` — switch model for subsequent turns (`--manual <id>` for any ID)
+- `/provider <id>` / `/switch-provider` — switch provider (restores its saved model)
+- `/key <name>` — switch named API key (`/key clear` to unselect)
+- `/theme <dark|light|auto>` — switch the UI theme live (v1.4.0)
 - `/system <text>` — set/override system prompt (`/system clear` to reset)
 - `/branch` — branch the chat at the current point
 - `/title <text>` — rename the chat
 - `/history` — message count + token estimate
+- `/cost` — rough token/cost estimate
 - `/context` — show which `DEVBUDDY.md` is being used
+- `/thinking` — toggle step-by-step reasoning
+- `/mode` — current mode, provider, model, and theme
+- `/agent` / `/chat` — switch between agent and chat modes
+- `/reset` — clear conversation history (keeps the chat)
+- `/agents` — list sub-agent models
+
+**Input line (v1.4.0):** ↑/↓ walk your message history (your draft is preserved), Tab/→ accept the inline suggestion, Ctrl-C clears the line (on an empty line it saves + exits), Ctrl-D on an empty line saves + exits.
 
 **Storage:**
 - Global chats: `~/.devbuddy/chats/<id>.json`
@@ -260,7 +299,18 @@ devbuddy chat rm <id>                  # delete
 Each chat is a single JSON file — easy to back up, copy, or inspect.
 
 ### `devbuddy ask "<question>"`
-Ask any question. Uses `DEVBUDDY.md` as context if present.
+Ask any question. Uses `DEVBUDDY.md` as context if present. Streams by default.
+
+```bash
+devbuddy ask "what is a closure?"
+devbuddy ask "why does this fail?" --file src/app.js   # attach a file (repeatable)
+cat error.log | devbuddy ask "explain this error"      # piped stdin is auto-attached
+devbuddy ask "hi" --stdin                              # force reading stdin
+devbuddy ask "hi" --json                               # one parseable JSON object
+devbuddy ask "hi" --no-stream --thinking               # wait for the full answer
+```
+
+Piped stdin is auto-detected for pipes and redirects (never for TTYs or `/dev/null`, so plain `ask` never blocks). Files and stdin are capped at 200KB each.
 
 ### `devbuddy summarize <file>`
 Condense a file (or stdin) into key points.
@@ -339,17 +389,36 @@ Then use with `devbuddy --phone` or `devbuddy agent run --phone "<task>"`.
 ### `devbuddy todo`
 Quick local todos with priorities. **Offline — no AI needed.**
 
+```bash
+devbuddy todo add "ship the release" -p high   # high | medium | low (validated)
+devbuddy todo list                             # open first, then priority, then age
+devbuddy todo list --open                      # only open todos
+devbuddy todo list --json                      # machine-readable (v1.4.0)
+devbuddy todo edit 3 "ship the release notes"  # rewrite text (v1.4.0)
+devbuddy todo prio 3 high                      # change priority (v1.4.0)
+devbuddy todo done 3                           # mark done
+devbuddy todo undo 3                           # reopen
+devbuddy todo rm 3                             # remove
+devbuddy todo clear                            # remove all completed
+```
+
 ### `devbuddy config`
 Persistent settings at `~/.devbuddy/config.json`.
 
 ```bash
 devbuddy config                        # show all
 devbuddy config set language zh
+devbuddy config set theme light        # dark | light | auto — applied live (v1.4.0)
 devbuddy config set agentEnabled true
 devbuddy config set agentYolo false    # (don't enable this casually)
 devbuddy config set autoUpdate silent
+devbuddy config set experimentalCommandGuard true  # run_shell always confirms, even with --yolo (v1.4.0)
+devbuddy config export backup.json     # ⚠ contains API keys in plaintext
+devbuddy config import backup.json     # validated + merged over defaults (v1.4.0)
 devbuddy config reset
 ```
+
+**Themes (v1.4.0):** `dark` (default) keeps the cyan-on-dark look; `light` swaps in darker, saturated colors that stay readable on light terminals; `auto` detects your background from `COLORFGBG`. Inside the REPL, `/theme <name>` switches instantly and `/mode` shows the active palette.
 
 ### `devbuddy update`
 Manually check for and install updates.
@@ -729,7 +798,7 @@ DevBuddy takes inspiration from many open-source agentic harnesses, while stayin
 - ❌ Multi-modal (text only — phone screenshots are saved as files, not sent to the model)
 - ❌ Plugin system (yet)
 
-The core is ~8,500 lines across 40 files (all of `src/`), with 2 runtime deps (`chalk`, `commander`). Still smaller than OpenClaude, Hermes, Aider, Cline, Continue, or ClosePaw.
+The core is ~9,500 lines across 41 files (all of `src/`), with 2 runtime deps (`chalk`, `commander`). Still smaller than OpenClaude, Hermes, Aider, Cline, Continue, or ClosePaw.
 
 ---
 
@@ -788,7 +857,10 @@ git clone https://github.com/TheStrongestOfTomorrow/DevBuddy-CLI.git
 cd DevBuddy-CLI
 npm install
 node bin/devbuddy.js --help
+npm test                      # 29 offline smoke checks (mock provider, isolated HOME)
 ```
+
+The test suite needs no API keys and no internet — it runs the real CLI against a local mock OpenAI-compatible provider. Add a check to `test/smoke.mjs` for every bug fix.
 
 ## License
 
@@ -805,12 +877,15 @@ DevBuddy-CLI/
 ├── bin/
 │   └── devbuddy.js
 ├── scripts/
-│   ├── update-v1.2.5.sh          # tagged update script (dual-channel updater)
-│   ├── packages-v1.2.5.json      # package manifest (empty)
-│   └── ... (update-v0.5.0.sh, update-v1.0.0.sh, update-v1.1.5.sh, etc.)
+│   ├── update-v1.4.0.sh          # tagged update script (dual-channel updater)
+│   ├── packages-v1.4.0.json      # package manifest (empty)
+│   └── ... (update-v0.5.0.sh, update-v1.0.0.sh, update-v1.3.0.sh, etc.)
+├── test/
+│   ├── smoke.mjs                 # offline end-to-end smoke suite (npm test)
+│   └── mock-provider.mjs         # local mock OpenAI-compatible provider
 ├── src/
 │   ├── index.js                  # entrypoint + auto-update wiring + --phone flag
-│   ├── ui.js                     # minimal theme + spinner
+│   ├── ui.js                     # live themes (dark/light/auto) + box renderer + spinner
 │   ├── store.js                  # config + todos persistence (v1.1 schema)
 │   ├── prompt.js                 # DEVBUDDY.md loader
 │   ├── ai/
@@ -832,7 +907,7 @@ DevBuddy-CLI/
 │   │   ├── ssh.js                # experimental SSH remote-AI connector
 │   │   └── claude-desktop.js     # experimental Claude Desktop connector
 │   ├── ui/
-│   │   └── suggest.js            # fish-shell-style inline auto-suggest
+│   │   └── suggest.js            # fish-shell-style auto-suggest + ↑/↓ history nav
 │   ├── updater/
 │   │   └── updater.js            # dual-channel auto-update (.sh + releases)
 │   └── commands/
@@ -840,7 +915,7 @@ DevBuddy-CLI/
 │       ├── repl.js               # unified chat + agent REPL (v0.5.1+)
 │       ├── init.js               # DEVBUDDY.md template
 │       ├── chat.js               # chat alias + subcommands (list/show/branch/export/rm)
-│       ├── ask.js                # streaming AI Q&A
+│       ├── ask.js                # streaming AI Q&A + stdin/--file context + --json
 │       ├── auth.js               # multi-provider key management + auth model
 │       ├── agent.js              # agent run/toggle/status (--allow, --plan, --phone)
 │       ├── phone.js              # phone control enable/disable/status/test (v1.1.0)
@@ -855,7 +930,7 @@ DevBuddy-CLI/
 │       ├── config.js             # settings management
 │       ├── explain.js
 │       ├── summarize.js
-│       ├── todo.js
+│       ├── todo.js               # local todos (add/edit/prio/done/undo/rm/clear, --json)
 │       ├── translate.js
 │       └── update.js             # manual update check
 ├── CHANGELOG.md
@@ -864,4 +939,4 @@ DevBuddy-CLI/
 └── README.md
 ```
 
-**Stats:** 40 files (all of `src/`), ~8,500 lines of source, 2 runtime deps (`chalk`, `commander`).
+**Stats:** 41 files (all of `src/`), ~9,500 lines of source, 2 runtime deps (`chalk`, `commander`), plus a 29-check offline test suite (`test/`).

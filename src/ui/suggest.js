@@ -5,9 +5,19 @@
 // Press Tab or Right-Arrow to accept.
 //
 // Suggestions come from:
-//   1. Slash commands (when input starts with /)
+//   1. Slash commands (when input starts with /) — the caller can pass the
+//      full REPL command list so /agent, /provider, /compact… suggest too.
 //   2. Filenames (when input looks like a path)
 //   3. Chat history (most-recent-first prefix match)
+//
+// v1.4.0:
+//   - ↑/↓ walk the input history (fish-style), preserving the current draft.
+//   - Ctrl-C clears the current line; on an empty line it exits gracefully
+//     (resolves null so the REPL can save the chat first — it used to
+//     process.exit() mid-read and lose the session).
+//   - Ctrl-D on an empty line exits gracefully the same way.
+//   - Piped (non-TTY) input resolves on EOF instead of hanging when the
+//     last line has no trailing newline.
 
 import { readdirSync, existsSync } from "node:fs";
 import { dirname, resolve, basename } from "node:path";
@@ -78,8 +88,8 @@ function _commonPrefix(strings) {
   return prefix;
 }
 
-function slashCompletion(partial) {
-  const matches = SLASH_COMMANDS.filter((c) => c.cmd.startsWith(partial));
+function slashCompletion(partial, commands = SLASH_COMMANDS) {
+  const matches = commands.filter((c) => c.cmd.startsWith(partial));
   if (matches.length === 0) return null;
   if (matches.length === 1) return matches[0].cmd.slice(partial.length);
   const cps = matches.map((m) => m.cmd);
@@ -99,10 +109,10 @@ function historyCompletion(partial, history) {
   return null;
 }
 
-export function suggestFor(input, history = []) {
+export function suggestFor(input, history = [], commands = SLASH_COMMANDS) {
   if (!input) return null;
-  if (input.startsWith("/")) return slashCompletion(input);
-  if (/^\.?\.?\/|^\.\.?\//.test(input) || input.includes("/")) {
+  if (input.startsWith("/")) return slashCompletion(input, commands);
+  if (/^\.?\.\//.test(input) || input.includes("/")) {
     const fc = fileCompletions(input);
     if (fc) return fc;
   }
@@ -122,24 +132,61 @@ export function suggestFor(input, history = []) {
 
 // --- Key-aware readline with inline suggestion display ---
 
-export function readlineWithSuggest(promptText, history = []) {
+// Shared line buffer for piped (non-TTY) input. Chunks can contain several
+// lines at once; extra lines queue up for the next read instead of being
+// dropped, and EOF resolves the pending read with null (no hang).
+const _lineQueue = [];
+let _pendingBuf = "";
+let _stdinEnded = false;
+let _stdinAttached = false;
+let _currentResolve = null;
+
+function _deliver(line) {
+  if (_currentResolve) {
+    const r = _currentResolve;
+    _currentResolve = null;
+    r(line);
+  } else if (line !== null) {
+    _lineQueue.push(line);
+  }
+}
+
+function _attachStdin() {
+  if (_stdinAttached) return;
+  _stdinAttached = true;
+  process.stdin.on("data", (chunk) => {
+    _pendingBuf += chunk.toString();
+    let nl;
+    while ((nl = _pendingBuf.indexOf("\n")) !== -1) {
+      const line = _pendingBuf.slice(0, nl).replace(/\r$/, "");
+      _pendingBuf = _pendingBuf.slice(nl + 1);
+      _deliver(line);
+    }
+  });
+  process.stdin.on("end", () => {
+    _stdinEnded = true;
+    if (_pendingBuf.length > 0) {
+      const line = _pendingBuf.replace(/\r$/, "");
+      _pendingBuf = "";
+      _deliver(line);
+    }
+    _deliver(null);
+    process.stdin.pause();
+  });
+  process.stdin.resume();
+}
+
+export function readlineWithSuggest(promptText, history = [], { commands = SLASH_COMMANDS } = {}) {
   return new Promise((resolve) => {
     const isTTY = process.stdin.isTTY && process.stdout.isTTY && !process.env.NO_COLOR;
 
-    // Non-TTY (piped) fallback: simple line-based read.
+    // Non-TTY (piped) fallback: line-based read from the shared buffer.
     if (!isTTY) {
       process.stdout.write(promptText);
-      let buf = "";
-      const onData = (chunk) => {
-        buf += chunk.toString();
-        if (buf.includes("\n")) {
-          process.stdin.removeListener("data", onData);
-          process.stdin.pause();
-          resolve(buf.replace(/\r?\n$/, ""));
-        }
-      };
-      process.stdin.resume();
-      process.stdin.once("data", onData);
+      _attachStdin();
+      if (_lineQueue.length > 0) { resolve(_lineQueue.shift()); return; }
+      if (_stdinEnded) { resolve(null); return; }
+      _currentResolve = resolve;
       return;
     }
 
@@ -149,21 +196,22 @@ export function readlineWithSuggest(promptText, history = []) {
 
     let buf = "";
     let suggestion = "";
+    // History navigation state (↑/↓). -1 = editing the live draft.
+    let histIdx = -1;
+    let draft = "";
 
     function render() {
       process.stdout.write("\r\x1b[K");
       process.stdout.write(promptText);
       process.stdout.write(buf);
-      if (suggestion && isTTY) {
+      if (suggestion) {
         process.stdout.write("\x1b[2m" + suggestion + "\x1b[22m");
-      }
-      if (suggestion && isTTY) {
         process.stdout.write("\x1b[" + suggestion.length + "D");
       }
     }
 
     function recomputeSuggestion() {
-      suggestion = suggestFor(buf, history) || "";
+      suggestion = suggestFor(buf, history, commands) || "";
     }
 
     function acceptSuggestion() {
@@ -175,42 +223,83 @@ export function readlineWithSuggest(promptText, history = []) {
     }
 
     function finish(result) {
-      if (isTTY) { try { process.stdin.setRawMode(false); } catch {} }
+      try { process.stdin.setRawMode(false); } catch {}
       process.stdin.removeListener("data", onData);
+      process.stdin.pause();
       process.stdout.write("\n");
       resolve(result);
+    }
+
+    // Walk history: dir = -1 (↑, older) or +1 (↓, newer).
+    function navigateHistory(dir) {
+      if (!history || history.length === 0) return;
+      if (histIdx === -1) {
+        if (dir !== -1) return; // ↓ on the live draft does nothing
+        draft = buf;
+        histIdx = history.length - 1;
+      } else {
+        histIdx += dir;
+      }
+      if (histIdx >= history.length) {
+        histIdx = -1;
+        buf = draft;
+      } else if (histIdx < 0) {
+        histIdx = 0;
+        buf = String(history[0] ?? "");
+      } else {
+        buf = String(history[histIdx] ?? "");
+      }
+      suggestion = "";
+      render();
     }
 
     function onData(chunk) {
       const data = chunk.toString();
       if (data === "\r" || data === "\n") { finish(buf); return; }
-      if (data === "\u0003") { finish(null); process.exit(0); }
+      if (data === "\u0003") {
+        // Ctrl-C: clear the line first (fish/bash behavior). On an empty
+        // line, exit gracefully — the REPL saves the chat before leaving.
+        if (buf.length > 0) {
+          buf = "";
+          suggestion = "";
+          histIdx = -1;
+          draft = "";
+          render();
+          return;
+        }
+        finish(null);
+        return;
+      }
       if (data === "\u0004") {
-        if (buf === "") { finish(null); process.exit(0); }
+        if (buf === "") { finish(null); return; }
         return;
       }
       if (data === "\t" || data === "\x1b[C") { acceptSuggestion(); return; }
       if (data === "\x1b[D") return;
-      if (data === "\x1b[A" || data === "\x1b[B") return;
+      if (data === "\x1b[A") { navigateHistory(-1); return; }
+      if (data === "\x1b[B") { navigateHistory(1); return; }
       if (data === "\u007f" || data === "\b") {
         if (buf.length > 0) {
           buf = buf.slice(0, -1);
+          histIdx = -1;
           recomputeSuggestion();
           render();
         }
         return;
       }
-      if (data === "\u0015") { buf = ""; suggestion = ""; render(); return; }
+      if (data === "\u0015") { buf = ""; suggestion = ""; histIdx = -1; render(); return; }
       if (data === "\u000c") { process.stdout.write("\x1b[2J\x1b[H"); render(); return; }
       if (data.startsWith("\x1b")) return;
       if (data.length === 1 && data >= " " && data <= "~") {
         buf += data;
+        histIdx = -1;
         recomputeSuggestion();
         render();
         return;
       }
       if (!data.startsWith("\x1b") && /^[\x20-\x7e\u00a0-\uffff]+$/.test(data)) {
         buf += data;
+        histIdx = -1;
         recomputeSuggestion();
         render();
       }

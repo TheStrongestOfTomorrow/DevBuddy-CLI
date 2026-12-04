@@ -177,6 +177,18 @@ function checkContext() {
     "devbuddy init   (creates a template)");
 }
 
+// v1.4.0: themes are rendered now — verify the configured value is valid.
+function checkTheme(cfg) {
+  const name = cfg.theme || "dark";
+  if (!["dark", "light", "auto"].includes(name)) {
+    return row("core", "theme", "theme", "broken",
+      `theme is '${name}' — valid: dark | light | auto`,
+      "devbuddy config set theme dark");
+  }
+  const detail = name === "auto" ? `auto (detected: ${ui.getResolvedTheme()})` : name;
+  return row("core", "theme", "theme", "ok", `${detail} · switch live in the REPL: /theme <name>`);
+}
+
 // --live: ping the active provider end-to-end (~8 tokens).
 async function checkLive() {
   if (!isOnboarded()) {
@@ -332,6 +344,18 @@ function checkAgent(cfg) {
     "devbuddy agent toggle");
 }
 
+// v1.4.0: experimentalCommandGuard is enforced (dangerous tools always
+// confirm, even under --yolo). Report whether the safety net is on.
+function checkCommandGuard(cfg) {
+  if (cfg.experimentalCommandGuard) {
+    return row("agent", "command-guard", "command guard", "ok",
+      "on — run_shell always previews + confirms, even with --yolo");
+  }
+  return row("agent", "command-guard", "command guard", "off",
+    "off (optional — force confirmation for dangerous agent commands)",
+    "devbuddy config set experimentalCommandGuard true");
+}
+
 function checkPhone(cfg) {
   if (!cfg.phoneControlEnabled) {
     return row("agent", "phone", "phone", "off",
@@ -439,7 +463,7 @@ function summarize(rows) {
 async function collectRows(cfg, opts) {
   const rows = [];
 
-  // core (7 + 1 with --live)
+  // core (8 + 1 with --live)
   rows.push(checkNode());
   rows.push(checkConfig());
   rows.push(checkOnboarding(cfg));
@@ -447,6 +471,7 @@ async function collectRows(cfg, opts) {
   rows.push(checkApiKey());
   rows.push(checkModel(cfg));
   rows.push(checkContext());
+  rows.push(checkTheme(cfg));
   if (opts.live) rows.push(await checkLive());
 
   // storage (4)
@@ -455,8 +480,9 @@ async function collectRows(cfg, opts) {
   rows.push(checkHistory());
   rows.push(checkMcp(cfg));
 
-  // agent & phone (2)
+  // agent & phone (3)
   rows.push(checkAgent(cfg));
+  rows.push(checkCommandGuard(cfg));
   rows.push(checkPhone(cfg));
 
   // extras (5)

@@ -15,6 +15,8 @@ import { readFileSync, writeFileSync, existsSync, mkdirSync, statSync, renameSyn
 import { dirname, resolve, isAbsolute, join } from "node:path";
 import { execSync } from "node:child_process";
 import * as ui from "../ui.js";
+import { getVersion } from "../ui.js";
+import { loadConfig } from "../store.js";
 
 // --- Allowlist enforcement -----------------------------------------------
 
@@ -143,7 +145,10 @@ export const TOOLS = {
       if (count === 0) throw new Error(`old_string not found in ${path}.`);
       if (count > 1) throw new Error(`old_string appears ${count} times in ${path}; needs to be unique.`);
       recordBackup("edit", full, original);
-      const updated = original.replace(old_string, new_string);
+      // v1.4.0 fix: String.replace treats $&, $`, $', $$ in the replacement
+      // as special patterns — code containing them got silently corrupted.
+      // A function replacer inserts new_string literally.
+      const updated = original.replace(old_string, () => new_string);
       writeFileSync(full, updated);
       return `Edited ${path}: replaced ${old_string.length} chars with ${new_string.length} chars`;
     },
@@ -238,7 +243,7 @@ export const TOOLS = {
         const res = await fetch(url, {
           method,
           signal: AbortSignal.timeout(10_000),
-          headers: { "User-Agent": "DevBuddy-CLI/0.5.5" },
+          headers: { "User-Agent": `DevBuddy-CLI/${getVersion()}` },
         });
         if (!res.ok) return `HTTP ${res.status} ${res.statusText}`;
         const text = await res.text();
@@ -457,12 +462,25 @@ export async function executeTool(name, args, opts = {}) {
   const tool = TOOLS[name];
   if (!tool) throw new Error(`Unknown tool: ${name}`);
 
-  if (tool.confirm && !opts.yolo) {
-    const label = tool.dangerous ? ui.theme.err("[DANGEROUS]") : ui.theme.warn("[CONFIRM]");
+  // v1.4.0: experimentalCommandGuard is enforced now — dangerous tools
+  // (run_shell) always show a preview and ask, even under --yolo.
+  let guard = false;
+  if (tool.dangerous) {
+    try { guard = Boolean(loadConfig().experimentalCommandGuard); } catch {}
+  }
+  const mustConfirm = tool.confirm && (!opts.yolo || guard);
+
+  if (mustConfirm) {
+    const label = guard && opts.yolo
+      ? ui.theme.err("[COMMAND GUARD]")
+      : tool.dangerous ? ui.theme.err("[DANGEROUS]") : ui.theme.warn("[CONFIRM]");
     ui.blank();
     console.log(`  ${label} ${ui.theme.heading(name)} ${ui.theme.muted(JSON.stringify(args).slice(0, 200))}`);
     if (tool.dangerous && name === "run_shell" && args.command) {
       console.log(`  ${ui.theme.arrow} ${ui.theme.value(args.command)}`);
+    }
+    if (guard && opts.yolo) {
+      ui.muted("  experimentalCommandGuard is on — yolo cannot skip this confirm.");
     }
     const answer = await _prompt("  Proceed? [y/N] ");
     if (!/^\s*y(es)?\s*$/i.test(answer)) {

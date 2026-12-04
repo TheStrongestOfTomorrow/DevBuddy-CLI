@@ -36,6 +36,13 @@ function genId() {
   return `${date}-${time}-${rand}`;
 }
 
+// v1.4.0: chat IDs come from user input (`chat show/rm/export --chat <id>`).
+// Reject anything that could escape the chats directory (../, absolute
+// paths, …) before it ever reaches path.join.
+function isValidChatId(id) {
+  return typeof id === "string" && /^[A-Za-z0-9_-]{1,80}$/.test(id);
+}
+
 export function createChat({ scope = "global", title = null, cwd = null } = {}) {
   const id = genId();
   const scopePath = scope === "project" ? (cwd || process.cwd()) : null;
@@ -57,6 +64,7 @@ export function createChat({ scope = "global", title = null, cwd = null } = {}) 
 }
 
 export function getChat(id, { cwd = null } = {}) {
+  if (!isValidChatId(id)) return null;
   // Try project first, then global.
   const candidates = [
     join(projectChatsDir(cwd), `${id}.json`),
@@ -75,6 +83,7 @@ export function getChat(id, { cwd = null } = {}) {
 }
 
 export function saveChat(chat, { cwd = null } = {}) {
+  if (!isValidChatId(chat.id)) throw new Error(`invalid chat id: ${chat.id}`);
   const dir = chat.scope === "project" ? projectChatsDir(chat.scopePath || cwd) : GLOBAL_CHATS_DIR;
   ensureDir(dir);
   chat.updatedAt = new Date().toISOString();
@@ -112,6 +121,7 @@ export function listChats({ scope = "all", cwd = null } = {}) {
 }
 
 export function deleteChat(id, { cwd = null } = {}) {
+  if (!isValidChatId(id)) return false;
   const candidates = [
     join(projectChatsDir(cwd), `${id}.json`),
     join(GLOBAL_CHATS_DIR, `${id}.json`),

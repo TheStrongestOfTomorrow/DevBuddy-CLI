@@ -1,5 +1,49 @@
 # Changelog
 
+## [1.4.0] — 2026-12-04
+
+### Added
+
+- **Live UI themes** — `config set theme dark|light|auto` is finally applied to all output (the setting existed since v1.0.0 but never did anything). `light` uses darker, saturated colors that stay readable on light terminals; `auto` detects the background via `COLORFGBG`. New in the REPL: `/theme <name>` switches live, `/mode` shows the active palette.
+- **REPL `/export [file]`** — export the current chat as Markdown without leaving the session (defaults to `devbuddy-chat-<id>.md`).
+- **REPL `/new`** — start a fresh chat in the same scope; the old one stays saved.
+- **↑/↓ history navigation** in the REPL input line (fish-style), preserving your current draft. Ctrl-C now clears the line first instead of killing the session.
+- **`devbuddy ask` context attachments** — pipe stdin (`cat error.log | devbuddy ask "why?"`, auto-detected for pipes/redirects, or `--stdin`) and attach files with `--file <path>` (repeatable, 200KB cap each).
+- **`devbuddy todo edit <id> <text>` and `devbuddy todo prio <id> <level>`** — rewrite a todo or change its priority; `todo list --json` prints a machine-readable list.
+- **`experimentalCommandGuard` is enforced** — when enabled, dangerous agent tools (`run_shell`) always preview the command and ask for confirmation, even under `--yolo`. The flag existed since v1.3.0 but was never wired up.
+- **`devbuddy features`** now reports `theme` (core) and `command guard` (agent) rows.
+- **Offline smoke-test suite** — `npm test` runs 29 end-to-end checks against a local mock provider with an isolated HOME (no API keys or internet needed). Covers provider routing, named-key scoping, streaming, REPL slash commands, config import/export, todos, chat-id safety, and the `edit_file` `$`-pattern fix.
+
+### Fixed
+
+- **Streaming replies were corrupted by the spinner** — the REPL spinner kept painting over streamed tokens and its final clear erased the last line of the reply. It now stops the instant the first token arrives.
+- **`devbuddy benchmark` tested the active provider N times** — `complete()` ignored `opts.provider`, so every row hit the same endpoint with the same key. It now targets each configured provider with that provider's own key and model.
+- **Named API keys leaked across providers** — a selected named key was used for every provider, so switching providers signed requests with the wrong key (401). Named keys now only apply to the provider they were saved for.
+- **`fetchProviderModels` used the active provider's key** for any provider's `/models` endpoint; it now uses the target provider's key.
+- **`devbuddy ask --json` streamed plain text** instead of JSON; it now emits exactly one parseable JSON object (notices go to stderr).
+- **`edit_file` corrupted `$`-patterns** — `String.replace` treats `$&`, `` $` ``, `$'`, `$$` in the replacement as special patterns, so code containing them was silently mangled. Replacements are now literal.
+- **Ctrl-C / Ctrl-D in the REPL exited without saving** — the input reader called `process.exit()` mid-read. Both now resolve gracefully so the chat is saved first.
+- **Slash-command auto-suggest missed the REPL commands** (`/agent`, `/provider`, `/compact`, `/key`, `/theme`, …) — the reader only knew the base command list. It now receives the full REPL list.
+- **`/provider` switching left the session stale** — config wasn't reloaded, the provider's saved model was ignored (always reset to default), and missing keys weren't flagged. `/key` selection now also syncs provider + model.
+- **Piped REPL input could hang or drop lines** — the non-TTY reader now buffers complete lines across reads and resolves on EOF.
+- **`config import` accepted anything** — arrays/strings silently corrupted the config. Imports are validated (object shape + enum values) and merged over defaults; `config export` now warns that backups contain plaintext API keys.
+- **Chat IDs were not validated** — `chat show/rm/export <id>` could traverse out of the chats directory (`../…`). IDs are now restricted to a safe charset.
+- **`todo add -p banana` silently downgraded to medium** — invalid priorities are rejected with a clear error (matching the v1.2.5 `config set` validation).
+- **`completeStream` errors were bare status codes** — HTTP failures now include the response detail, like `complete()` always did.
+- **`warnRateLimit` suggested a nonexistent command** (`config set model`) — corrected to `devbuddy auth model <name>`.
+- **`hr()` vanished in no-color mode** and `setColorEnabled(true)` never restored chalk's level.
+- **Help text hardcoded v1.3.0** — it now shows the real package version.
+- **`scripts/install.sh` kept going after printing "Node.js required"** — the error branches now exit 1.
+- **`web_fetch` sent a hardcoded v0.5.5 User-Agent** — it now sends the real version.
+
+### Changed
+
+- **UI refresh** — new width-aware rounded box renderer (ANSI-safe padding/truncation, so borders align with colored content), refreshed REPL welcome banner with version + session metadata, grouped `/help`, richer `/mode`, spinner with elapsed time, and consistent key/value alignment.
+- Removed the legacy pre-v0.5.1 chat REPL from `src/commands/chat.js` — it was dead code (the `chat` command delegates to the unified REPL) whose banner and help had drifted out of sync.
+- `npm test` runs the new smoke suite (`test:help` keeps the old `--help` check).
+
+---
+
 ## [1.3.4] — 2026-09-25
 
 ### Changed

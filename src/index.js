@@ -40,16 +40,19 @@ const SKIP_UPDATE_FOR = new Set([
 ]);
 
 export function run() {
+  // Apply the configured UI theme (dark | light | auto) before any output.
+  ui.applyThemeFromConfig();
+
   const program = new Command();
 
   program
     .name("devbuddy")
     .description(
-      "DevBuddy v1.3.0 — AI-powered dev CLI.\n\n" +
+      `DevBuddy v${getVersion()} — AI-powered dev CLI.\n\n` +
       "  devbuddy                Launch unified chat + agent REPL (streaming responses).\n" +
       "  devbuddy --agent        Launch directly in agent mode.\n" +
       "  onboard                 One-time setup wizard (REQUIRED before AI commands).\n" +
-      "  ask                     Ask a question (streaming by default).\n" +
+      "  ask                     Ask a question (streaming; pipe stdin or --file for context).\n" +
       "  summarize               Condense a file or stdin.\n" +
       "  explain                 Explain code in plain language.\n" +
       "  translate               Translate text.\n" +

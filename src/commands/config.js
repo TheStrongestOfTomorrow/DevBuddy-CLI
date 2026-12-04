@@ -10,7 +10,7 @@ const KNOWN_KEYS = [
   ["language",        "Preferred output language for ask/explain/translate (e.g. 'en', 'zh')."],
   ["translateTo",     "Default target language for `devbuddy translate`."],
   ["summarizeStyle",  "bullets | paragraphs | tldr."],
-  ["theme",           "dark | light | auto (default: dark)."],
+  ["theme",           "dark | light | auto — applied to all output (default: dark). Live switch in the REPL: /theme."],
   ["stream",          "true/false — stream AI responses (default: true)."],
   ["agentEnabled",    "true/false — master toggle for agentic mode."],
   ["agentYolo",       "true/false — skip agent confirmations (DANGEROUS)."],
@@ -65,6 +65,11 @@ export function register(program) {
       const c = loadConfig();
       writeFileSync(target, JSON.stringify(c, null, 2), "utf8");
       ui.ok(`Configuration exported to: ${target}`);
+      const keyCount = Object.values(c.providers || {}).filter((p) => p && p.apiKey).length
+        + Object.keys(c.namedKeys || {}).length;
+      if (keyCount > 0) {
+        ui.warn(`The backup contains ${keyCount} API key(s) in PLAINTEXT — keep it private and out of git.`);
+      }
     });
 
   cfg
@@ -75,11 +80,38 @@ export function register(program) {
         ui.error(`File '${filepath}' does not exist.`);
         process.exit(1);
       }
+      let parsed;
       try {
         const raw = readFileSync(filepath, "utf8");
-        const parsed = JSON.parse(raw);
-        saveConfig(parsed);
+        parsed = JSON.parse(raw);
+      } catch (e) {
+        ui.error(`Failed to parse '${filepath}': ${e.message}`);
+        process.exit(1);
+      }
+      // v1.4.0 fix: importing a non-object (array, string, number…) used to
+      // silently corrupt the config. Validate the shape, then merge over
+      // the defaults so partial backups stay usable.
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        ui.error(`'${filepath}' is not a config object (expected a JSON object with settings).`);
+        process.exit(1);
+      }
+      const ENUM_VALUES = {
+        theme: ["dark", "light", "auto"],
+        autoUpdate: ["off", "prompt", "silent"],
+        summarizeStyle: ["bullets", "paragraphs", "tldr"],
+      };
+      for (const [key, valid] of Object.entries(ENUM_VALUES)) {
+        if (parsed[key] !== undefined && !valid.includes(parsed[key])) {
+          ui.error(`invalid value for '${key}' in backup: '${parsed[key]}'. valid: ${valid.join(" | ")}`);
+          process.exit(1);
+        }
+      }
+      try {
+        const merged = { ...loadConfig(), ...parsed };
+        saveConfig(merged);
         ui.ok(`Configuration imported successfully from '${filepath}'.`);
+        ui.muted(`  provider: ${merged.provider || "(none)"} · onboarded: ${merged.onboardingComplete ? "yes" : "no"}`);
+        if (!merged.onboardingComplete) ui.muted("  run `devbuddy onboard` to finish setup.");
       } catch (e) {
         ui.error(`Failed to import configuration: ${e.message}`);
         process.exit(1);

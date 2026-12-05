@@ -6,160 +6,7 @@
 [![License](https://img.shields.io/badge/license-MIT-blue)](#)
 [![Node](https://img.shields.io/badge/node-%3E%3D18-green)](#)
 
----
-
-## What's new in v1.5.0
-
-- 🔌 **8 new providers — OpenCode Zen, OpenCode Go + 6 more.** One `OPENCODE_API_KEY` unlocks the Zen pay-as-you-go gateway (`opencode_zen`) and the $10/mo Go coding-model subscription (`opencode_go`); requests send the `x-opencode-session` header OpenCode asks for, and `devbuddy auth model` fetches the **live** catalog (it rotates weekly). Also new: **DeepSeek**, **Google Gemini** (free tier), **xAI Grok**, **Cerebras** (free, ultra-fast), **Perplexity** (search-augmented), and **GitHub Models** (free with a PAT). That's 17 built-ins + unlimited custom providers.
-- 🧠 **Native tool calling for the agent** — the agent now sends real JSON tool schemas via the OpenAI `tools` and Anthropic `tools`/`tool_use` APIs instead of asking the model to type `TOOL:` blocks. Tool results go back as proper `tool`/`tool_result` messages. If a server rejects `tools` (older Ollama, small gateways), the agent **automatically falls back to the plain-text protocol** mid-run — nothing breaks.
-- 📊 **Real token-usage tracking** — every request records the provider's own `usage` block (streams too, via `stream_options.include_usage`). New **`devbuddy usage`** command shows per-provider/model totals (`--json`, `--reset`); REPL **`/cost`** shows measured session + lifetime tokens. Requests without an API usage block are estimated (chars/4) and clearly flagged — no more pretending estimates are measurements.
-- 🔐 **API keys are private now** — `config.json` is written `0600` (owner-only) and pre-existing world-readable configs are tightened on the next run. `devbuddy features` gained a `config-perms` check. `auth key add` secrets (incl. `oc_sk_` OpenCode keys) are masked in command history.
-- 🗜️ **Auto-compaction** — long REPL conversations compact into an AI summary automatically at a message threshold (`autoCompactAt`, default 30; disable with `autoCompact false`). Previously the loop silently dropped everything past the last 20 messages. The compaction archive is also capped (500 messages) instead of growing forever.
-- ⏱️ **Provider requests have timeouts** — a hung endpoint can't freeze the CLI anymore (120s default, `DEVBUDDY_REQUEST_TIMEOUT_MS`; streams 10 min, `DEVBUDDY_STREAM_TIMEOUT_MS`).
-- 🧪 **65-check offline test suite** — 46 end-to-end checks (now incl. native tool-calling agent runs in **both** dialects, the fallback path, usage, perms, auto-compaction) + a new 19-check unit suite (`test/unit.mjs`) for the tool parser, dialect conversion, allowlist, and rollback.
-
-### 🛠️ Bug-fix sweep (v1.5.0)
-
-- 🔀 **`auth switch` validates keys correctly** — it accepted *any* active named key (even one bound to a different provider) and ignored env vars. It now resolves the key exactly like requests do, and tells you the env-var name when one exists.
-- 🧹 **`auth clear` unselects bound named keys** — clearing a provider used to leave its named key active, silently authenticating "keyless" requests.
-- 🐛 **`DEVBUDDY_AGENT_MAX_STEPS` works** — the env var was quoted in the prompt but never honored. Precedence: `--max-steps` > env > config > 20.
-- 💾 **REPL `/model` persists** — it only saved to the chat record, so `ask` and future sessions reverted. It now saves to the provider config like `devbuddy auth model`.
-- 📋 **`/provider` lists custom providers** (and marks them `(custom)`); `/agents` too.
-- 🧯 **Parallel-block crash fixed** — a text `PARALLEL:` block containing a mutating tool threw unhandled; multi-call turns now run sequentially with per-call rollback unless every call is read-only.
-- 🕵️ **Silent failures leave a trace** — ~20 `catch {}` blocks now log through `DEVBUDDY_DEBUG=1` (model-list fetches, MCP cleanup, history writes, usage persistence…). The root REPL is recorded in history (as `repl`), and a corrupt config no longer loses `createdAt`.
-- 🧽 **Dead `experimentalCustomEndpoints` flag removed** — it was listed in config help since v1.3.0 but never did anything.
-
-See [CHANGELOG.md](./CHANGELOG.md) for the full list.
-
----
-
-## What was new in v1.4.0
-
-- 🎨 **Live UI themes + refresh** — `devbuddy config set theme dark|light|auto` finally *does* something (the setting existed since v1.0.0 but was never applied). `light` uses darker, saturated colors readable on light terminals; `auto` detects your background. Switch live in the REPL with `/theme <name>`. The whole UI got a refresh: a width-aware welcome banner (borders align even with colored content), grouped `/help`, a richer `/mode`, and a spinner that shows elapsed time.
-- ⌨️ **Fish-style ↑/↓ history** in the REPL input line — walk previous messages while keeping your current draft. **Ctrl-C clears the line** instead of killing the session, and **Ctrl-C/Ctrl-D on an empty line save the chat before exiting** (they used to `process.exit()` mid-read and lose it).
-- 📤 **REPL `/export [file]` + `/new`** — export the current chat as Markdown without leaving the session, or start a fresh chat (the old one stays saved).
-- 📎 **`devbuddy ask` context attachments** — pipe logs straight in (`cat error.log | devbuddy ask "why does this fail?"`, auto-detected) and attach files with `--file <path>` (repeatable). `--json` now really outputs JSON.
-- ✅ **`devbuddy todo edit/prio` + `--json`** — rewrite a todo (`todo edit 3 new text`), change its priority (`todo prio 3 high`), and pipe the list (`todo list --json`). Invalid priorities are rejected instead of silently downgraded.
-- 🛡️ **`experimentalCommandGuard` is real now** — enable it and dangerous agent commands (`run_shell`) always preview + confirm, **even under `--yolo`**. The flag shipped in v1.3.0 but was never wired up.
-- 🧪 **`npm test` is a real test suite** — 29 offline end-to-end checks against a local mock provider (isolated HOME, no API keys, no internet).
-
-### 🛠️ Bug-fix sweep
-
-- 🌊 **Streaming replies are no longer corrupted** — the REPL spinner used to paint over streamed tokens and erase the last line of the reply. It now stops the instant the first token arrives.
-- 🎯 **`devbuddy benchmark` actually benchmarks each provider** — it used to hit the *active* provider once per row. Every row now targets its own provider with its own key and model.
-- 🔑 **Named keys no longer leak across providers** — a selected named key was used for *every* provider (wrong key → 401). Keys now only apply to the provider they were saved for; `/provider` switching restores that provider's saved model and warns when no key is set.
-- 🐛 **`edit_file` no longer corrupts `$`-patterns** — `$&`, `` $` ``, `$'`, `$$` in replacement text were interpreted as regex substitution patterns and mangled code. Replacements are literal now.
-- 🧯 **Safer config & chats** — `config import` validates and merges instead of silently corrupting settings; `config export` warns about plaintext keys; chat IDs can't traverse out of the chats directory; piped REPL input no longer hangs or drops lines.
-- 🧹 **Smaller fixes** — `ask --json` emits JSON; slash auto-suggest covers all REPL commands; `completeStream` errors include the response detail; `hr()` prints in no-color mode; help shows the real version; `install.sh` exits when Node/npm are missing; `web_fetch` sends the real version.
-
-See [CHANGELOG.md](./CHANGELOG.md) for the full list.
-
----
-
-## What was new in v1.3.0
-
-- 🔌 **Custom API Providers & Endpoint Types** — create and use custom providers with your own Base URLs and endpoint formats using `devbuddy auth provider add <id> --base-url <url> --type <type>`. Supports `openai_chat` (`/chat/completions`), `openai_completions` (`/completions`), `openai_responses` (`/responses`), and `anthropic_messages` (`/v1/messages`).
-- 🔑 **Named API Key Management** — save, name, and select multiple keys across providers using `devbuddy auth key add <name> <key>`, `devbuddy auth key list`, `devbuddy auth key select <name>`, and `devbuddy auth key remove <name>`.
-- ⚡ **In-Session Provider & Key Switching** — switch active providers and named keys directly inside the chat/agent REPL using `/provider <id>`, `/switch-provider`, and `/key <name>`.
-- 🗜️ **AI Context Compaction (`/compact`)** — compress active conversation history in the REPL into intelligent summaries using AI compaction while maintaining working context and archiving raw local logs.
-- 🛠️ **Config Import / Export & Benchmark Tool** — backup and restore settings with `devbuddy config export` and `devbuddy config import`. Test and compare response latency across configured providers using `devbuddy benchmark`.
-
-### 🔄 Upgrading from v1.1.3 or older (Fixing stuck auto-updates)
-
-If your installation is stuck on v1.1.3 or an older version where auto-update no longer fires:
-
-1. **Uninstall the old version:**
-   ```bash
-   npm uninstall -g @thestrongestoftomorrow/devbuddy
-   # or if installed under the legacy package name:
-   npm uninstall -g devbuddy
-   ```
-
-2. **Re-install the latest v1.5.0 release from GitHub:**
-   ```bash
-   npm install -g TheStrongestOfTomorrow/DevBuddy-CLI
-   ```
-
-3. **Or run force update:**
-   ```bash
-   devbuddy update --force-install
-   ```
-
----
-
-## What was new in v1.2.5
-
-- 🩺 **`devbuddy features` — review every feature in one command.** Walks through the whole CLI (core, storage, agent & phone, extras) and marks each feature **✓ configured** · **! not configured** (with the exact command to set it up) · **✗ broken** (configured but failing — file an issue!) · **– off** (optional/experimental). `devbuddy features --json` prints a machine-readable report you can attach to GitHub issues; `--live` also pings your active AI provider end-to-end (~8 tokens). Exits 1 when something is broken, so scripts can use it too.
-- 🎯 **`devbuddy features --category core|storage|agent|extras`** — review just one area of the CLI (great for CI); `--quiet` shows only the `!` / `✗` rows.
-- 📜 **`devbuddy history` actually records now** — the recorder existed since v1.0.0 but was never wired up, so history was always empty. Every command is recorded (API keys masked), and `--grep` / `--clear` finally have data to work on.
-- 📊 **`devbuddy history --stats`** — top commands and commands-per-day, straight from your history file.
-- 🔒 **`config set` validates values** — `theme=banana`, `agentMaxSteps=abc`, or `stream=yes` used to be stored silently and break features later. Now you get a clear error instead.
-- 🩺 **`devbuddy doctor --json`** — machine-readable diagnostics for scripts and GitHub issues.
-- 🛠️ **`chat --agent/--project/-c/--chat/--allow` and `agent run --yolo/--allow/--phone` work now** — commander was silently routing these to the root program's identically-named global options, so the documented `chat` alias flags had never actually taken effect.
-- 🛠️ **`--phone` refuses cleanly when disabled** — instead of pretending phone tools are active while silently running without them; `act-as-mcp --transport stdio` also keeps its stdout free of banner text so MCP clients see pure JSON-RPC.
-- 🧹 **Smaller fixes** — `phone rish-path ""` now actually clears the path; `history --grep "<bad regex>"` gives a friendly error instead of a raw regex crash; `update --check` exits 1 when the check fails so scripts can tell.
-
-## What was new in v1.1.5 (hotfix)
-
-- 📱 **`phone_devices` honors the custom rish path** — the v1.1.2 `devbuddy phone rish-path` setting was ignored by the `phone_devices` agent tool, which kept probing plain `rish` from PATH and reported "Shizuku not available" even when the custom path worked.
-- 🛠️ **Rish paths with spaces no longer break phone tools** — all phone tools (tap, swipe, type, shell, …) now quote the configured rish path, matching what `phone status` and screenshots already did.
-
-## What was new in v1.1.3
-
-- 🧠 **Thinking mode toggle** — `/thinking` in the chat REPL toggles step-by-step reasoning on/off. When on, the AI shows its reasoning before the final answer. When off (default), direct answers. Also `devbuddy ask --thinking` for one-shot use. `summarize`, `explain`, `translate` stay no-thinking by default.
-
-## What was new in v1.1.2 (hotfix)
-
-- 📱 **Custom rish path** — `devbuddy phone rish-path <path>` lets you set a custom path to the `rish` binary (Shizuku), for when it's not on PATH.
-
-## What was new in v1.1.1 (hotfix)
-
-- 🛠️ **Updater timeout fix** — GitHub API timeout increased from 4s → 15s, with 2 retries. Fixes `devbuddy update` failing on slow networks (e.g. Termux on phone).
-- 🚀 **`devbuddy update --force-install`** — skips the GitHub API check entirely and just runs `npm install -g` directly. Use when the API times out or is rate-limited.
-
-## What was new in v1.1.0
-
-- 📱 **Phone control (experimental)** (`devbuddy phone`) — AI agent can control your Android phone via ADB or Shizuku (rish). 11 tools: tap, swipe, type, screenshot, launch apps, run shell, etc. **Ollama-only** for safety (no cloud APIs see your phone screen). Strict trust gate: type `I trust this AI` to enable. Inspired by [ClosePaw](https://github.com/imoonkey/closepaw).
-
-## What was new in v1.0.1
-
-- ✎ **Custom model ID during onboarding** — model picker now has a "Type your own model ID…" option for downloaded Ollama models, fine-tunes, or any unlisted model.
-- 🔧 **`devbuddy auth model [name]`** — set or show the active provider's model. Accepts any model ID (no list restriction).
-
-## What was new in v1.0.0 (major)
-
-- 📡 **DevBuddy as an MCP server** (`devbuddy act-as-mcp`) — expose DevBuddy's capabilities as MCP tools. SSE + stdio transports. 12 exposed tools.
-- 🌊 **Streaming responses** — `devbuddy ask` and the unified REPL stream tokens as they arrive.
-- 🦙 **Ollama auth fix** — Ollama no longer requires an API key. Use it locally with zero setup.
-- 📝 **`devbuddy commit`** — generate conventional commit messages from git diff.
-- 🔍 **`devbuddy review`** — AI code review on staged/unstaged/commit (streaming).
-- 🩺 **`devbuddy doctor`** — diagnose setup issues.
-- 📜 **`devbuddy history`** — command history across sessions.
-- 🎨 **Theme support** — `config set theme dark|light|auto`.
-
-## What was new in v0.5.5
-
-- 🔌 **MCP server support**, 🧪 **experimental remote-AI (SSH/Claude)**, 🔧 **5 new agent tools** (grep_search, web_fetch, memory_update, git_diff, tree).
-
-## What was new in v0.5.1
-
-- 🎯 **Unified REPL** — `devbuddy` (no subcommand) launches chat + agent in one session. `/agent` and `/chat` to switch modes.
-
-## What was new in v0.5.0
-
-- 🐟 **Inline auto-suggest**, 🤖 **Sub-agents**, 🔑 **Multi-key onboarding**, 🛠️ **Dual-channel auto-update**.
-
-- 🐟 **Inline auto-suggest** in the chat REPL — fish-shell style. Type `/` and commands suggest themselves; type a filename and it auto-completes from CWD; type the start of a previous message and history suggests the rest. Press **Tab** or **→** to accept.
-- 🤖 **Sub-agents** (`agent` tool) — the main agent can spawn focused sub-agents for subtasks, optionally with a different model. Sub-agents have their own tool loop (minus `agent` and `finish` to prevent recursion) and use a `return` tool to bubble results back.
-- 🔑 **Multi-key onboarding** — onboard now asks "add another provider?" in a loop. Configure multiple providers in one pass.
-- ➕ **`devbuddy auth add`** — add a key for another provider without re-onboarding.
-- 🔄 **`devbuddy auth switch`** — instantly switch the active provider (uses a key you already added).
-- 📦 **Post-install package integration** — releases can ship a `packages.json` manifest listing extra npm packages to auto-install + integration hooks to run.
-- 🛠️ **Dual-channel auto-update** — updater fetches a tagged `.sh` script (`scripts/update-v<version>.sh`) first, falls back to `npm install -g` from GitHub releases if the script is missing.
-- 💬 **New slash commands**: `/reset` (clear history, keep chat), `/agents` (list sub-agent models), `/cost` (token estimate).
-- 🎨 **Gemini-CLI-inspired welcome banner** in chat REPL.
-
-See [CHANGELOG.md](./CHANGELOG.md) for the full diff.
+🆕 **Latest: v1.5.0** — native tool calling, OpenCode Zen/Go + 6 providers, measured usage tracking. [What's new](#whats-new-in-v150) · [Release history](#release-history) · [CHANGELOG](./CHANGELOG.md)
 
 ---
 
@@ -933,6 +780,165 @@ The test suite needs no API keys and no internet — it runs the real CLI agains
 ## License
 
 MIT — see [LICENSE](./LICENSE).
+
+## Release history
+
+Per-version update notes, newest first — the full technical list lives in [CHANGELOG.md](./CHANGELOG.md).
+
+### What's new in v1.5.0
+
+- 🔌 **8 new providers — OpenCode Zen, OpenCode Go + 6 more.** One `OPENCODE_API_KEY` unlocks the Zen pay-as-you-go gateway (`opencode_zen`) and the $10/mo Go coding-model subscription (`opencode_go`); requests send the `x-opencode-session` header OpenCode asks for, and `devbuddy auth model` fetches the **live** catalog (it rotates weekly). Also new: **DeepSeek**, **Google Gemini** (free tier), **xAI Grok**, **Cerebras** (free, ultra-fast), **Perplexity** (search-augmented), and **GitHub Models** (free with a PAT). That's 17 built-ins + unlimited custom providers.
+- 🧠 **Native tool calling for the agent** — the agent now sends real JSON tool schemas via the OpenAI `tools` and Anthropic `tools`/`tool_use` APIs instead of asking the model to type `TOOL:` blocks. Tool results go back as proper `tool`/`tool_result` messages. If a server rejects `tools` (older Ollama, small gateways), the agent **automatically falls back to the plain-text protocol** mid-run — nothing breaks.
+- 📊 **Real token-usage tracking** — every request records the provider's own `usage` block (streams too, via `stream_options.include_usage`). New **`devbuddy usage`** command shows per-provider/model totals (`--json`, `--reset`); REPL **`/cost`** shows measured session + lifetime tokens. Requests without an API usage block are estimated (chars/4) and clearly flagged — no more pretending estimates are measurements.
+- 🔐 **API keys are private now** — `config.json` is written `0600` (owner-only) and pre-existing world-readable configs are tightened on the next run. `devbuddy features` gained a `config-perms` check. `auth key add` secrets (incl. `oc_sk_` OpenCode keys) are masked in command history.
+- 🗜️ **Auto-compaction** — long REPL conversations compact into an AI summary automatically at a message threshold (`autoCompactAt`, default 30; disable with `autoCompact false`). Previously the loop silently dropped everything past the last 20 messages. The compaction archive is also capped (500 messages) instead of growing forever.
+- ⏱️ **Provider requests have timeouts** — a hung endpoint can't freeze the CLI anymore (120s default, `DEVBUDDY_REQUEST_TIMEOUT_MS`; streams 10 min, `DEVBUDDY_STREAM_TIMEOUT_MS`).
+- 🧪 **65-check offline test suite** — 46 end-to-end checks (now incl. native tool-calling agent runs in **both** dialects, the fallback path, usage, perms, auto-compaction) + a new 19-check unit suite (`test/unit.mjs`) for the tool parser, dialect conversion, allowlist, and rollback.
+
+#### 🛠️ Bug-fix sweep (v1.5.0)
+
+- 🔀 **`auth switch` validates keys correctly** — it accepted *any* active named key (even one bound to a different provider) and ignored env vars. It now resolves the key exactly like requests do, and tells you the env-var name when one exists.
+- 🧹 **`auth clear` unselects bound named keys** — clearing a provider used to leave its named key active, silently authenticating "keyless" requests.
+- 🐛 **`DEVBUDDY_AGENT_MAX_STEPS` works** — the env var was quoted in the prompt but never honored. Precedence: `--max-steps` > env > config > 20.
+- 💾 **REPL `/model` persists** — it only saved to the chat record, so `ask` and future sessions reverted. It now saves to the provider config like `devbuddy auth model`.
+- 📋 **`/provider` lists custom providers** (and marks them `(custom)`); `/agents` too.
+- 🧯 **Parallel-block crash fixed** — a text `PARALLEL:` block containing a mutating tool threw unhandled; multi-call turns now run sequentially with per-call rollback unless every call is read-only.
+- 🕵️ **Silent failures leave a trace** — ~20 `catch {}` blocks now log through `DEVBUDDY_DEBUG=1` (model-list fetches, MCP cleanup, history writes, usage persistence…). The root REPL is recorded in history (as `repl`), and a corrupt config no longer loses `createdAt`.
+- 🧽 **Dead `experimentalCustomEndpoints` flag removed** — it was listed in config help since v1.3.0 but never did anything.
+
+See [CHANGELOG.md](./CHANGELOG.md) for the full list.
+
+---
+
+### What was new in v1.4.0
+
+- 🎨 **Live UI themes + refresh** — `devbuddy config set theme dark|light|auto` finally *does* something (the setting existed since v1.0.0 but was never applied). `light` uses darker, saturated colors readable on light terminals; `auto` detects your background. Switch live in the REPL with `/theme <name>`. The whole UI got a refresh: a width-aware welcome banner (borders align even with colored content), grouped `/help`, a richer `/mode`, and a spinner that shows elapsed time.
+- ⌨️ **Fish-style ↑/↓ history** in the REPL input line — walk previous messages while keeping your current draft. **Ctrl-C clears the line** instead of killing the session, and **Ctrl-C/Ctrl-D on an empty line save the chat before exiting** (they used to `process.exit()` mid-read and lose it).
+- 📤 **REPL `/export [file]` + `/new`** — export the current chat as Markdown without leaving the session, or start a fresh chat (the old one stays saved).
+- 📎 **`devbuddy ask` context attachments** — pipe logs straight in (`cat error.log | devbuddy ask "why does this fail?"`, auto-detected) and attach files with `--file <path>` (repeatable). `--json` now really outputs JSON.
+- ✅ **`devbuddy todo edit/prio` + `--json`** — rewrite a todo (`todo edit 3 new text`), change its priority (`todo prio 3 high`), and pipe the list (`todo list --json`). Invalid priorities are rejected instead of silently downgraded.
+- 🛡️ **`experimentalCommandGuard` is real now** — enable it and dangerous agent commands (`run_shell`) always preview + confirm, **even under `--yolo`**. The flag shipped in v1.3.0 but was never wired up.
+- 🧪 **`npm test` is a real test suite** — 29 offline end-to-end checks against a local mock provider (isolated HOME, no API keys, no internet).
+
+#### 🛠️ Bug-fix sweep
+
+- 🌊 **Streaming replies are no longer corrupted** — the REPL spinner used to paint over streamed tokens and erase the last line of the reply. It now stops the instant the first token arrives.
+- 🎯 **`devbuddy benchmark` actually benchmarks each provider** — it used to hit the *active* provider once per row. Every row now targets its own provider with its own key and model.
+- 🔑 **Named keys no longer leak across providers** — a selected named key was used for *every* provider (wrong key → 401). Keys now only apply to the provider they were saved for; `/provider` switching restores that provider's saved model and warns when no key is set.
+- 🐛 **`edit_file` no longer corrupts `$`-patterns** — `$&`, `` $` ``, `$'`, `$$` in replacement text were interpreted as regex substitution patterns and mangled code. Replacements are literal now.
+- 🧯 **Safer config & chats** — `config import` validates and merges instead of silently corrupting settings; `config export` warns about plaintext keys; chat IDs can't traverse out of the chats directory; piped REPL input no longer hangs or drops lines.
+- 🧹 **Smaller fixes** — `ask --json` emits JSON; slash auto-suggest covers all REPL commands; `completeStream` errors include the response detail; `hr()` prints in no-color mode; help shows the real version; `install.sh` exits when Node/npm are missing; `web_fetch` sends the real version.
+
+See [CHANGELOG.md](./CHANGELOG.md) for the full list.
+
+---
+
+### What was new in v1.3.0
+
+- 🔌 **Custom API Providers & Endpoint Types** — create and use custom providers with your own Base URLs and endpoint formats using `devbuddy auth provider add <id> --base-url <url> --type <type>`. Supports `openai_chat` (`/chat/completions`), `openai_completions` (`/completions`), `openai_responses` (`/responses`), and `anthropic_messages` (`/v1/messages`).
+- 🔑 **Named API Key Management** — save, name, and select multiple keys across providers using `devbuddy auth key add <name> <key>`, `devbuddy auth key list`, `devbuddy auth key select <name>`, and `devbuddy auth key remove <name>`.
+- ⚡ **In-Session Provider & Key Switching** — switch active providers and named keys directly inside the chat/agent REPL using `/provider <id>`, `/switch-provider`, and `/key <name>`.
+- 🗜️ **AI Context Compaction (`/compact`)** — compress active conversation history in the REPL into intelligent summaries using AI compaction while maintaining working context and archiving raw local logs.
+- 🛠️ **Config Import / Export & Benchmark Tool** — backup and restore settings with `devbuddy config export` and `devbuddy config import`. Test and compare response latency across configured providers using `devbuddy benchmark`.
+
+#### 🔄 Upgrading from v1.1.3 or older (Fixing stuck auto-updates)
+
+If your installation is stuck on v1.1.3 or an older version where auto-update no longer fires:
+
+1. **Uninstall the old version:**
+   ```bash
+   npm uninstall -g @thestrongestoftomorrow/devbuddy
+   # or if installed under the legacy package name:
+   npm uninstall -g devbuddy
+   ```
+
+2. **Re-install the latest v1.5.0 release from GitHub:**
+   ```bash
+   npm install -g TheStrongestOfTomorrow/DevBuddy-CLI
+   ```
+
+3. **Or run force update:**
+   ```bash
+   devbuddy update --force-install
+   ```
+
+---
+
+### What was new in v1.2.5
+
+- 🩺 **`devbuddy features` — review every feature in one command.** Walks through the whole CLI (core, storage, agent & phone, extras) and marks each feature **✓ configured** · **! not configured** (with the exact command to set it up) · **✗ broken** (configured but failing — file an issue!) · **– off** (optional/experimental). `devbuddy features --json` prints a machine-readable report you can attach to GitHub issues; `--live` also pings your active AI provider end-to-end (~8 tokens). Exits 1 when something is broken, so scripts can use it too.
+- 🎯 **`devbuddy features --category core|storage|agent|extras`** — review just one area of the CLI (great for CI); `--quiet` shows only the `!` / `✗` rows.
+- 📜 **`devbuddy history` actually records now** — the recorder existed since v1.0.0 but was never wired up, so history was always empty. Every command is recorded (API keys masked), and `--grep` / `--clear` finally have data to work on.
+- 📊 **`devbuddy history --stats`** — top commands and commands-per-day, straight from your history file.
+- 🔒 **`config set` validates values** — `theme=banana`, `agentMaxSteps=abc`, or `stream=yes` used to be stored silently and break features later. Now you get a clear error instead.
+- 🩺 **`devbuddy doctor --json`** — machine-readable diagnostics for scripts and GitHub issues.
+- 🛠️ **`chat --agent/--project/-c/--chat/--allow` and `agent run --yolo/--allow/--phone` work now** — commander was silently routing these to the root program's identically-named global options, so the documented `chat` alias flags had never actually taken effect.
+- 🛠️ **`--phone` refuses cleanly when disabled** — instead of pretending phone tools are active while silently running without them; `act-as-mcp --transport stdio` also keeps its stdout free of banner text so MCP clients see pure JSON-RPC.
+- 🧹 **Smaller fixes** — `phone rish-path ""` now actually clears the path; `history --grep "<bad regex>"` gives a friendly error instead of a raw regex crash; `update --check` exits 1 when the check fails so scripts can tell.
+
+### What was new in v1.1.5 (hotfix)
+
+- 📱 **`phone_devices` honors the custom rish path** — the v1.1.2 `devbuddy phone rish-path` setting was ignored by the `phone_devices` agent tool, which kept probing plain `rish` from PATH and reported "Shizuku not available" even when the custom path worked.
+- 🛠️ **Rish paths with spaces no longer break phone tools** — all phone tools (tap, swipe, type, shell, …) now quote the configured rish path, matching what `phone status` and screenshots already did.
+
+### What was new in v1.1.3
+
+- 🧠 **Thinking mode toggle** — `/thinking` in the chat REPL toggles step-by-step reasoning on/off. When on, the AI shows its reasoning before the final answer. When off (default), direct answers. Also `devbuddy ask --thinking` for one-shot use. `summarize`, `explain`, `translate` stay no-thinking by default.
+
+### What was new in v1.1.2 (hotfix)
+
+- 📱 **Custom rish path** — `devbuddy phone rish-path <path>` lets you set a custom path to the `rish` binary (Shizuku), for when it's not on PATH.
+
+### What was new in v1.1.1 (hotfix)
+
+- 🛠️ **Updater timeout fix** — GitHub API timeout increased from 4s → 15s, with 2 retries. Fixes `devbuddy update` failing on slow networks (e.g. Termux on phone).
+- 🚀 **`devbuddy update --force-install`** — skips the GitHub API check entirely and just runs `npm install -g` directly. Use when the API times out or is rate-limited.
+
+### What was new in v1.1.0
+
+- 📱 **Phone control (experimental)** (`devbuddy phone`) — AI agent can control your Android phone via ADB or Shizuku (rish). 11 tools: tap, swipe, type, screenshot, launch apps, run shell, etc. **Ollama-only** for safety (no cloud APIs see your phone screen). Strict trust gate: type `I trust this AI` to enable. Inspired by [ClosePaw](https://github.com/imoonkey/closepaw).
+
+### What was new in v1.0.1
+
+- ✎ **Custom model ID during onboarding** — model picker now has a "Type your own model ID…" option for downloaded Ollama models, fine-tunes, or any unlisted model.
+- 🔧 **`devbuddy auth model [name]`** — set or show the active provider's model. Accepts any model ID (no list restriction).
+
+### What was new in v1.0.0 (major)
+
+- 📡 **DevBuddy as an MCP server** (`devbuddy act-as-mcp`) — expose DevBuddy's capabilities as MCP tools. SSE + stdio transports. 12 exposed tools.
+- 🌊 **Streaming responses** — `devbuddy ask` and the unified REPL stream tokens as they arrive.
+- 🦙 **Ollama auth fix** — Ollama no longer requires an API key. Use it locally with zero setup.
+- 📝 **`devbuddy commit`** — generate conventional commit messages from git diff.
+- 🔍 **`devbuddy review`** — AI code review on staged/unstaged/commit (streaming).
+- 🩺 **`devbuddy doctor`** — diagnose setup issues.
+- 📜 **`devbuddy history`** — command history across sessions.
+- 🎨 **Theme support** — `config set theme dark|light|auto`.
+
+### What was new in v0.5.5
+
+- 🔌 **MCP server support**, 🧪 **experimental remote-AI (SSH/Claude)**, 🔧 **5 new agent tools** (grep_search, web_fetch, memory_update, git_diff, tree).
+
+### What was new in v0.5.1
+
+- 🎯 **Unified REPL** — `devbuddy` (no subcommand) launches chat + agent in one session. `/agent` and `/chat` to switch modes.
+
+### What was new in v0.5.0
+
+- 🐟 **Inline auto-suggest**, 🤖 **Sub-agents**, 🔑 **Multi-key onboarding**, 🛠️ **Dual-channel auto-update**.
+
+- 🐟 **Inline auto-suggest** in the chat REPL — fish-shell style. Type `/` and commands suggest themselves; type a filename and it auto-completes from CWD; type the start of a previous message and history suggests the rest. Press **Tab** or **→** to accept.
+- 🤖 **Sub-agents** (`agent` tool) — the main agent can spawn focused sub-agents for subtasks, optionally with a different model. Sub-agents have their own tool loop (minus `agent` and `finish` to prevent recursion) and use a `return` tool to bubble results back.
+- 🔑 **Multi-key onboarding** — onboard now asks "add another provider?" in a loop. Configure multiple providers in one pass.
+- ➕ **`devbuddy auth add`** — add a key for another provider without re-onboarding.
+- 🔄 **`devbuddy auth switch`** — instantly switch the active provider (uses a key you already added).
+- 📦 **Post-install package integration** — releases can ship a `packages.json` manifest listing extra npm packages to auto-install + integration hooks to run.
+- 🛠️ **Dual-channel auto-update** — updater fetches a tagged `.sh` script (`scripts/update-v<version>.sh`) first, falls back to `npm install -g` from GitHub releases if the script is missing.
+- 💬 **New slash commands**: `/reset` (clear history, keep chat), `/agents` (list sub-agent models), `/cost` (token estimate).
+- 🎨 **Gemini-CLI-inspired welcome banner** in chat REPL.
+
+See [CHANGELOG.md](./CHANGELOG.md) for the full diff.
+
+---
 
 ## Changelog
 

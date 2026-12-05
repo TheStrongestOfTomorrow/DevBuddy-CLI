@@ -1,6 +1,6 @@
 {
   "name": "@thestrongestoftomorrow/devbuddy",
-  "version": "1.5.0",
+  "version": "1.5.1",
   "description": "AI-powered developer CLI with native tool calling (OpenAI + Anthropic) and text fallback, 17 providers incl. OpenCode Zen/Go, measured token-usage tracking, auto-compaction, live themes, custom providers, named keys, unified chat+agent REPL, streaming, MCP server, phone control, sub-agents, conventional commit generation, code review, and diagnostics.",
   "type": "module",
   "main": "src/index.js",

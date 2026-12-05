@@ -1,12 +1,12 @@
 # devbuddy
 
-> **v1.5.0** — AI-powered dev CLI with unified chat + agent REPL, **native tool calling (OpenAI + Anthropic) with automatic text fallback**, **streaming responses**, **measured token-usage tracking**, **live UI themes (dark/light/auto)**, **thinking mode toggle**, **DevBuddy as an MCP server**, **phone control (ADB/Shizuku)**, **Ollama support (no API key needed)**, 17 providers incl. **OpenCode Zen & OpenCode Go**, sub-agents, **commit/review/doctor/features/usage** commands, and dual-channel auto-update. Inspired by Gemini CLI, Qwen CLI, OpenClaude, Hermes, Aider, Cline, ClosePaw — still smaller than all of them.
+> **v1.5.2** — AI-powered dev CLI with unified chat + agent REPL, **native tool calling (OpenAI + Anthropic) with automatic text fallback**, **streaming responses**, **measured token-usage tracking**, **live UI themes (dark/light/auto)**, **thinking mode toggle**, **DevBuddy as an MCP server**, **phone control (ADB/Shizuku)**, **Ollama support (no API key needed)**, 17 providers incl. **OpenCode Zen & OpenCode Go**, sub-agents, **commit/review/doctor/features/usage** commands, and dual-channel auto-update. Inspired by Gemini CLI, Qwen CLI, OpenClaude, Hermes, Aider, Cline, ClosePaw — still smaller than all of them.
 
-[![Version](https://img.shields.io/badge/version-1.5.0-cyan)](#)
+[![Version](https://img.shields.io/badge/version-1.5.2-cyan)](#)
 [![License](https://img.shields.io/badge/license-MIT-blue)](#)
 [![Node](https://img.shields.io/badge/node-%3E%3D18-green)](#)
 
-🆕 **Latest: v1.5.0** — native tool calling, OpenCode Zen/Go + 6 providers, measured usage tracking. [What's new](#whats-new-in-v150) · [Release history](#release-history) · [CHANGELOG](./CHANGELOG.md)
+🆕 **Latest: v1.5.2** — Termux installer fix (copy install, working wrapper, no CWD crash). [What's new](#whats-new-in-v152) · [Release history](#release-history) · [CHANGELOG](./CHANGELOG.md)
 
 ---
 
@@ -25,15 +25,24 @@ If you see npm error code EALLOWGIT when installing directly via GitHub URL:
 ```bash
 git clone https://github.com/TheStrongestOfTomorrow/DevBuddy-CLI.git
 cd DevBuddy-CLI
-npm install -g .
+npm pack
+npm install -g ./thestrongestoftomorrow-devbuddy-*.tgz
 ```
+
+> ⚠️ Don't use `npm install -g .` here — npm **symlinks** the clone into the
+> global prefix, so deleting the clone folder later breaks the `devbuddy`
+> command. Packing first installs a real copy (this is what the one-liner does).
 
 ### Method 3: Enable Git in npm config
 
 ```bash
-npm config set allow-git true
+npm config set allow-git all     # npm >= 12; older npm doesn't need this setting
 npm install -g TheStrongestOfTomorrow/DevBuddy-CLI
 ```
+
+> Older instructions said `allow-git true` — npm ≥ 12 rejects the boolean and
+> warns on every call (`Must be one of: all, none, root`). If you set it before,
+> run `npm config delete allow-git` (the v1.5.2 installer also cleans it up).
 
 ### Requirements
 
@@ -747,6 +756,9 @@ The core is ~10,100 lines across 44 files (all of `src/`), with 2 runtime deps (
 | `Phone control is Ollama-only` | Switch: `devbuddy auth switch ollama` |
 | `Phone not accessible in 'adb' mode` | Install adb, enable USB debugging, connect phone |
 | `act-as-mcp is experimental and gated` | `devbuddy config set experimentalActAsMcp true` |
+| `devbuddy: command not found` after installing (Termux) | Re-run the install one-liner (fixed in v1.5.2). If it's still not found: `export PATH="$PREFIX/bin:$PATH"` |
+| `npm warn invalid config allow-git` | `npm config delete allow-git` — npm ≥ 12 rejects the old `true` value (v1.5.2 installer removes it automatically) |
+| `ENOENT … uv_cwd` during install | Fixed in v1.5.2 — re-run the one-liner |
 | Not sure if a feature is configured or working | `devbuddy features` (add `--json` for a report to attach to issues) |
 | Run `devbuddy doctor` to diagnose other issues |
 
@@ -772,7 +784,7 @@ git clone https://github.com/TheStrongestOfTomorrow/DevBuddy-CLI.git
 cd DevBuddy-CLI
 npm install
 node bin/devbuddy.js --help
-npm test                      # 65 offline checks: 46 smoke + 19 unit (mock provider, isolated HOME)
+npm test                      # 66 offline checks: 47 smoke + 19 unit (mock provider, isolated HOME)
 ```
 
 The test suite needs no API keys and no internet — it runs the real CLI against a local mock OpenAI-compatible provider. Add a check to `test/smoke.mjs` for every bug fix.
@@ -785,7 +797,14 @@ MIT — see [LICENSE](./LICENSE).
 
 Per-version update notes, newest first — the full technical list lives in [CHANGELOG.md](./CHANGELOG.md).
 
-### What's new in v1.5.0
+### What's new in v1.5.2
+
+- 📱 **Termux install actually works** — the curl one-liner used to leave a dangling `devbuddy` symlink (`npm install -g .` links the temp clone, which the script then deleted → `command not found`), crash npm from the deleted working directory (`ENOENT … uv_cwd`), and generate a wrapper that swallowed every argument — so even `devbuddy onboard` launched the bare REPL and hit the onboarding gate. The installer now **packs a tarball and installs a real copy**, never touches the shell's CWD, and the Termux wrapper forwards `"$@"` properly.
+- 🔢 **Real version reporting** — no more hardcoded `Version: v1.3.0` fallback; the version is read from the source before cleanup, and the PATH hint uses the npm prefix captured up front (no more `export PATH=/bin:…`).
+- 🧹 **`allow-git` cleanup** — old README advice (`allow-git true`) is invalid on npm ≥ 12 and warned on every npm call. The installer removes it automatically; Method 3 now documents `allow-git all`.
+- 🧪 **Installer regression test** — the suite now runs `install.sh` end-to-end (local clone, isolated prefix, Termux wrapper branch): copy-not-symlink, no CWD crashes, arguments forwarded. **66 checks total** (47 smoke + 19 unit).
+
+### What was new in v1.5.0
 
 - 🔌 **8 new providers — OpenCode Zen, OpenCode Go + 6 more.** One `OPENCODE_API_KEY` unlocks the Zen pay-as-you-go gateway (`opencode_zen`) and the $10/mo Go coding-model subscription (`opencode_go`); requests send the `x-opencode-session` header OpenCode asks for, and `devbuddy auth model` fetches the **live** catalog (it rotates weekly). Also new: **DeepSeek**, **Google Gemini** (free tier), **xAI Grok**, **Cerebras** (free, ultra-fast), **Perplexity** (search-augmented), and **GitHub Models** (free with a PAT). That's 17 built-ins + unlimited custom providers.
 - 🧠 **Native tool calling for the agent** — the agent now sends real JSON tool schemas via the OpenAI `tools` and Anthropic `tools`/`tool_use` APIs instead of asking the model to type `TOOL:` blocks. Tool results go back as proper `tool`/`tool_result` messages. If a server rejects `tools` (older Ollama, small gateways), the agent **automatically falls back to the plain-text protocol** mid-run — nothing breaks.
@@ -951,11 +970,11 @@ DevBuddy-CLI/
 ├── bin/
 │   └── devbuddy.js
 ├── scripts/
-│   ├── update-v1.5.0.sh          # tagged update script (dual-channel updater)
-│   ├── packages-v1.5.0.json      # package manifest (empty)
-│   └── ... (update-v0.5.0.sh, update-v1.0.0.sh, update-v1.4.0.sh, etc.)
+│   ├── update-v1.5.2.sh          # tagged update script (dual-channel updater)
+│   ├── packages-v1.5.2.json      # package manifest (empty)
+│   └── ... (update-v0.5.0.sh, update-v1.0.0.sh, update-v1.5.0.sh, etc.)
 ├── test/
-│   ├── smoke.mjs                 # 46-check offline end-to-end suite (npm test)
+│   ├── smoke.mjs                 # 47-check offline end-to-end suite (npm test)
 │   ├── unit.mjs                  # 19-check agent-internals unit suite (npm test)
 │   └── mock-provider.mjs         # local mock provider (echo + tool-calling routes)
 ├── src/
@@ -1017,4 +1036,4 @@ DevBuddy-CLI/
 └── README.md
 ```
 
-**Stats:** 44 files (all of `src/`), ~10,100 lines of source, 2 runtime deps (`chalk`, `commander`), plus a 65-check offline test suite (`test/`: 46 end-to-end + 19 unit).
+**Stats:** 44 files (all of `src/`), ~10,100 lines of source, 2 runtime deps (`chalk`, `commander`), plus a 66-check offline test suite (`test/`: 47 end-to-end + 19 unit).

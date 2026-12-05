@@ -12,7 +12,8 @@
 //   /new              → start a fresh chat without leaving the REPL  [v1.4.0]
 
 import { createChat, getChat, saveChat, appendMessage, listChats, deleteChat, branchChat, exportChatAsMarkdown } from "../chat/store.js";
-import { complete, completeStream, isOnboarded, isAuthenticated, getActiveProvider, getActiveModel, warnRateLimit, PROVIDERS, PROVIDER_IDS, getActiveProviderId, getProviderKey, fetchProviderModels } from "../ai/providers.js";
+import { complete, completeStream, isOnboarded, isAuthenticated, getActiveProvider, getActiveModel, warnRateLimit, PROVIDERS, PROVIDER_IDS, getActiveProviderId, getProviderKey, fetchProviderModels, getAllProviders } from "../ai/providers.js";
+import { getSessionUsage, getAggregateUsage } from "../ai/usage.js";
 import { loadDevbuddyMd, findDevbuddyMd, systemPromptSuffix } from "../prompt.js";
 import { loadConfig, saveConfig, setActiveProvider, setProviderModel, getNamedKeys, selectNamedKey } from "../store.js";
 import { writeFileSync, existsSync } from "node:fs";
@@ -130,7 +131,7 @@ async function runAgentInline(task, { yolo, model, allow, cfg, chat, phone }) {
   try {
     result = await runAgent(task, {
       yolo: yolo || cfg.agentYolo,
-      maxSteps: cfg.agentMaxSteps || 20,
+      cfgMaxSteps: cfg.agentMaxSteps, // env DEVBUDDY_AGENT_MAX_STEPS wins over config
       model,
       allow: allow || [],
       phone: phone || false,
@@ -167,9 +168,14 @@ async function performCompaction(chat, { modelOverride, cfg }) {
       maxTokens: 500,
     });
 
-    // Backup current full messages to a archive array in chat JSON
+    // Backup current full messages to an archive array in chat JSON.
+    // v1.5.0: capped at 500 messages — it used to grow without bound and
+    // bloat the chat file on every compaction.
     if (!chat.uncompressedHistory) chat.uncompressedHistory = [];
     chat.uncompressedHistory.push(...chat.messages);
+    if (chat.uncompressedHistory.length > 500) {
+      chat.uncompressedHistory = chat.uncompressedHistory.slice(-500);
+    }
 
     // Rebuild working context with structured boundary marker
     const compactedMessage = {
@@ -311,7 +317,7 @@ export async function runUnifiedRepl({ chat: initialChat, opts = {} }) {
           if (provId) {
             const p = PROVIDERS[provId];
             if (!p) {
-              ui.error(`Unknown provider '${provId}'. Available: ${PROVIDER_IDS.join(", ")}`);
+              ui.error(`Unknown provider '${provId}'. Available: ${Object.keys(getAllProviders()).join(", ")}`);
               continue;
             }
             setActiveProvider(provId);
@@ -327,14 +333,17 @@ export async function runUnifiedRepl({ chat: initialChat, opts = {} }) {
             }
           } else {
             ui.heading("Available Providers");
-            for (const id of PROVIDER_IDS) {
+            // v1.5.0: custom providers are listed (and switchable) too —
+            // the old list only showed built-ins.
+            for (const id of Object.keys(getAllProviders())) {
               const p = PROVIDERS[id];
               const mark = id === getActiveProviderId() ? ui.theme.ok("→") : " ";
               const hasKey = id === "ollama" || Boolean(getProviderKey(id));
               const keyMark = hasKey ? ui.theme.ok("✓") : ui.theme.muted("·");
-              console.log(`  ${mark} ${keyMark} ${ui.theme.value(ui.padDisplay(id, 14))} ${p.name}`);
+              const customTag = p.isCustom ? ui.theme.muted(" (custom)") : "";
+              console.log(`  ${mark} ${keyMark} ${ui.theme.value(ui.padDisplay(id, 16))} ${p.name}${customTag}`);
             }
-            ui.muted("Usage: /provider <id>  (e.g. /provider openai)");
+            ui.muted("Usage: /provider <id>  (e.g. /provider openai, /provider opencode_zen)");
           }
           continue;
         }
@@ -454,7 +463,13 @@ export async function runUnifiedRepl({ chat: initialChat, opts = {} }) {
           modelOverride = targetModel;
           chat.model = targetModel;
           saveChat(chat);
+          // v1.5.0 fix: /model used to persist only to the chat record, so
+          // `ask` and the next REPL session silently reverted. Persist to
+          // the provider config as well (same as `devbuddy auth model`).
+          setProviderModel(getActiveProviderId(), targetModel);
+          cfg = loadConfig();
           ui.ok(`model switched to: ${targetModel}${manual ? " (manual override)" : ""}`);
+          ui.muted("  saved for this provider (ask + future sessions use it too)");
           continue;
         }
 
@@ -490,8 +505,21 @@ export async function runUnifiedRepl({ chat: initialChat, opts = {} }) {
         }
 
         case "cost": {
-          const tokens = estimateTokens(chat.messages);
-          ui.muted(`est. tokens: ~${tokens}  |  est. cost: $${(tokens * 0.000005).toFixed(4)} (rough)  |  mode: ${mode}`);
+          // v1.5.0: measured token usage from provider responses, not just
+          // chars/4 guesses. Estimates are labeled as estimates.
+          const ctxTokens = estimateTokens(chat.messages);
+          const s = getSessionUsage();
+          const agg = getAggregateUsage();
+          ui.muted(`context: ~${ctxTokens} tokens (est) across ${chat.messages.length} messages  |  mode: ${mode}`);
+          if (s.requests > 0) {
+            ui.muted(`session: ${s.requests} request(s) · ${s.inputTokens} in / ${s.outputTokens} out${s.estimatedRequests ? ` · ${s.estimatedRequests} estimated` : " · all measured"}`);
+          } else {
+            ui.muted("session: no API calls yet");
+          }
+          if (agg.total.requests > 0) {
+            ui.muted(`lifetime: ${agg.total.requests} request(s) · ${agg.total.inputTokens} in / ${agg.total.outputTokens} out`);
+          }
+          ui.muted("per-model breakdown: `devbuddy usage` (prices vary by provider — tokens are exact, dollars aren't)");
           continue;
         }
 
@@ -505,7 +533,7 @@ export async function runUnifiedRepl({ chat: initialChat, opts = {} }) {
         case "agents": {
           ui.heading("available sub-agent models");
           const activeId = getActiveProviderId();
-          for (const id of PROVIDER_IDS) {
+          for (const id of Object.keys(getAllProviders())) {
             const p = PROVIDERS[id];
             const hasKey = id === "ollama" || Boolean(getProviderKey(id));
             const mark = id === activeId ? ui.theme.ok("→") : " ";
@@ -578,6 +606,16 @@ export async function runUnifiedRepl({ chat: initialChat, opts = {} }) {
       ui.blank(); ui.blank();
 
       appendMessage(chat, "assistant", reply);
+
+      // v1.5.0: auto-compaction. The loop only ever sent the last 20
+      // messages, silently dropping older context with no summary. Now a
+      // long conversation is compacted into a summary automatically at
+      // the configured threshold (config: autoCompact / autoCompactAt).
+      const compactAt = Number(cfg.autoCompactAt) > 1 ? Number(cfg.autoCompactAt) : 30;
+      if (cfg.autoCompact !== false && chat.messages.length >= compactAt) {
+        ui.muted(`auto-compacting: ${chat.messages.length} messages ≥ threshold ${compactAt} (config: autoCompactAt)`);
+        await performCompaction(chat, { modelOverride, cfg });
+      }
     } catch (e) {
       spinner.stop();
       if (streaming) ui.blank();

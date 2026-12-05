@@ -17,7 +17,8 @@
 // Inspired by OpenClaude (minimal core), Hermes (provider abstraction),
 // Aider (auto-rollback), and Cline (planner mode + progress display).
 
-import { complete } from "../ai/providers.js";
+import { completeWithTools, supportsNativeTools, getActiveProvider, getProvider } from "../ai/providers.js";
+import { debugLog } from "../debug.js";
 import { TOOLS, TOOL_NAMES, getToolNames, toolsForPrompt, executeTool, executeToolsParallel, resetSession, rollbackStep, clearBackups, getAllowedRoots, registerSubAgentTool } from "./tools.js";
 import { registerMcpTools, cleanupMcp } from "./mcp-bridge.js";
 import { registerPhoneTools, unregisterPhoneTools } from "./phone-tools.js";
@@ -31,23 +32,11 @@ registerSubAgentTool();
 
 const MAX_STEPS_DEFAULT = 20;
 
-function buildSystemPrompt(task, { allowedRoots, plannerMode, projectMemory }) {
-  const allowedStr = allowedRoots.map((r) => `  - ${r}`).join("\n");
-  const plannerNote = plannerMode
-    ? `\n\nPLANNER MODE: For non-trivial tasks, call the \`plan\` tool first with a list of steps. The user will see the plan, then you execute step by step. Update progress in your head — don't restate the plan between steps.`
-    : "";
-
-  const memoryNote = projectMemory
-    ? `\n\nPROJECT MEMORY: There is a memory file at ./.devbuddy/memory.md containing notes from previous agent runs in this project. Read it before starting work; update it via write_file when you learn something worth remembering for next time.`
-    : "";
-
-  return `You are DevBuddy Agent — a minimal coding agent that completes tasks by calling tools.
-
-You have access to these tools:
-
-${toolsForPrompt()}
-
-To call a tool, emit EXACTLY this format on its own lines:
+// Plain-text tool protocol — used when the provider has no native
+// function calling (cohere, legacy endpoints) or the server rejected
+// `tools`. Also injected mid-run if a native turn gets downgraded.
+function textProtocolPrompt() {
+  return `To call a tool, emit EXACTLY this format on its own lines:
 
 TOOL: <tool_name>
 <json object of arguments>
@@ -62,10 +51,37 @@ END_TOOL
 TOOL: read_file
 {"path": "src/b.js"}
 END_TOOL
-END_PARALLEL
+END_PARALLEL`;
+}
+
+function buildSystemPrompt(task, { allowedRoots, plannerMode, projectMemory, native, maxSteps }) {
+  const allowedStr = allowedRoots.map((r) => `  - ${r}`).join("\n");
+  const plannerNote = plannerMode
+    ? `\n\nPLANNER MODE: For non-trivial tasks, call the \`plan\` tool first with a list of steps. The user will see the plan, then you execute step by step. Update progress in your head — don't restate the plan between steps.`
+    : "";
+
+  const memoryNote = projectMemory
+    ? `\n\nPROJECT MEMORY: There is a memory file at ./.devbuddy/memory.md containing notes from previous agent runs in this project. Read it before starting work; update it via write_file when you learn something worth remembering for next time.`
+    : "";
+
+  // v1.5.0: with native function calling the model gets real JSON schemas
+  // via the API — no fragile text protocol needed (it stays as fallback).
+  const protocol = native
+    ? `Call tools using the API's native function/tool calling — the tool schemas are provided with every request. Emit tool calls, not prose descriptions of tool calls.`
+    : `${toolsForPrompt()}
+
+${textProtocolPrompt()}`;
+
+  const parallelRule = native
+    ? "1. By default, call only ONE tool per turn. Multiple tool calls in one turn are allowed only for read-only tools (read_file, list_files, glob_search)."
+    : "1. By default, call only ONE tool per turn. Use PARALLEL only for read-only tools where you need multiple results at once.";
+
+  return `You are DevBuddy Agent — a minimal coding agent that completes tasks by calling tools.
+
+${protocol}
 
 Rules:
-1. By default, call only ONE tool per turn. Use PARALLEL only for read-only tools where you need multiple results at once.
+${parallelRule}
 2. Always read a file before editing it — know its current contents.
 3. Path arguments are relative to one of the allowed roots (do not use absolute paths unless they fall within an allowed root).
 4. After all your work is done, call finish with a one-paragraph summary.
@@ -73,7 +89,7 @@ Rules:
 6. If a tool returns an error, fix your approach and try again (don't repeat identical calls).
 7. Stay inside the allowed roots. Never access files outside them.
 8. If a tool fails after you've made mutations in the same step, the mutations will be auto-rolled-back — don't try to undo them yourself, just retry differently.
-9. Max ${process.env.DEVBUDDY_AGENT_MAX_STEPS || MAX_STEPS_DEFAULT} tool calls before you must finish.
+9. Max ${maxSteps || MAX_STEPS_DEFAULT} tool calls before you must finish.
 ${plannerNote}${memoryNote}
 
 Allowed roots:
@@ -90,7 +106,8 @@ Begin.`;
 
 // Parse the model's text for tool calls. Returns array of { name, args } —
 // usually length 1, but can be more for PARALLEL: blocks.
-function parseToolCalls(text) {
+// Exported in v1.5.0 for unit tests (text protocol is now the fallback path).
+export function parseToolCalls(text) {
   const calls = [];
 
   // PARALLEL: block
@@ -134,7 +151,8 @@ function loadProjectMemory() {
   if (!existsSync(memPath)) return "";
   try {
     return readFileSync(memPath, "utf8");
-  } catch {
+  } catch (e) {
+    debugLog("project memory unreadable", e);
     return "";
   }
 }
@@ -149,7 +167,13 @@ function ensureMemoryDir() {
  * Run the agent loop.
  */
 export async function runAgent(task, opts = {}) {
-  const maxSteps = opts.maxSteps || MAX_STEPS_DEFAULT;
+  // v1.5.0 fix: DEVBUDDY_AGENT_MAX_STEPS was mentioned in the prompt but
+  // never actually honored. Precedence: explicit opts > env > config > 20.
+  const envMax = parseInt(process.env.DEVBUDDY_AGENT_MAX_STEPS || "", 10);
+  const maxSteps = opts.maxSteps
+    || (Number.isFinite(envMax) && envMax > 0 ? envMax : 0)
+    || opts.cfgMaxSteps
+    || MAX_STEPS_DEFAULT;
   const yolo = !!opts.yolo;
   const plannerMode = !!opts.plan;
   const allowExtra = opts.allow || [];
@@ -190,8 +214,20 @@ export async function runAgent(task, opts = {}) {
   // Load project memory (if any)
   const projectMemory = loadProjectMemory();
 
+  // v1.5.0: native tool calling when the provider supports it. Schemas are
+  // built AFTER MCP/phone registration so dynamically added tools are
+  // included. The text TOOL: protocol remains as an automatic fallback.
+  const provider = opts.provider ? (getProvider(opts.provider) || getActiveProvider()) : getActiveProvider();
+  let native = supportsNativeTools(provider);
+  const toolSchemas = Object.entries(TOOLS).map(([name, t]) => ({
+    name,
+    description: t.description,
+    inputSchema: t.inputSchema || { type: "object", properties: {} },
+  }));
+  let fallbackNotified = false;
+
   const history = [
-    { role: "user", content: buildSystemPrompt(task, { allowedRoots, plannerMode, projectMemory: Boolean(projectMemory) }) },
+    { role: "system", content: buildSystemPrompt(task, { allowedRoots, plannerMode, projectMemory: Boolean(projectMemory), native, maxSteps }) },
   ];
 
   if (projectMemory) {
@@ -210,10 +246,12 @@ export async function runAgent(task, opts = {}) {
   let steps = 0;
   let summary = "";
   let planShown = false;
+  const usageTotal = { inputTokens: 0, outputTokens: 0, estimatedRequests: 0 };
 
   ui.title("devbuddy agent");
   ui.muted(`task: ${task}`);
   ui.muted(`mode: ${yolo ? "yolo (no confirms)" : "confirm-on-mutate"}${plannerMode ? " + planner" : ""}`);
+  ui.muted(`tools: ${native ? `native function calling (${provider.name})` : "text protocol (no native tool support)"}`);
   ui.muted(`max-steps: ${maxSteps}`);
   ui.muted(`allowed roots:`);
   for (const r of allowedRoots) ui.muted(`  - ${r}`);
@@ -230,22 +268,71 @@ export async function runAgent(task, opts = {}) {
     steps++;
     ui.heading(`step ${steps}/${maxSteps}`);
 
-    let assistantText;
+    // v1.5.0: one model turn via native function calling where supported,
+    // plain-text TOOL: protocol otherwise (automatic fallback).
+    let turn;
     try {
-      assistantText = await complete(null, {
-        messages: history,
+      turn = await completeWithTools(history, {
         model: opts.model,
+        provider: opts.provider,
         maxTokens: 2048,
         temperature: 0.2,
+        tools: native ? toolSchemas : undefined,
       });
     } catch (e) {
       ui.error(`model call failed: ${e.message}`);
       break;
     }
+    if (turn.usage) {
+      usageTotal.inputTokens += turn.usage.inputTokens;
+      usageTotal.outputTokens += turn.usage.outputTokens;
+      if (turn.usage.estimated) usageTotal.estimatedRequests++;
+    }
 
-    history.push({ role: "assistant", content: assistantText });
+    const assistantText = turn.text || "";
+    let calls;
+    let nativeTurn = false;
 
-    const { calls } = parseToolCalls(assistantText);
+    if (turn.toolCalls?.length) {
+      nativeTurn = true;
+      calls = turn.toolCalls.map((tc) => {
+        if (tc.parseError) return { id: tc.id, name: tc.name, error: tc.parseError };
+        if (!TOOLS[tc.name]) return { id: tc.id, name: null, error: `Unknown tool '${tc.name}'` };
+        return { id: tc.id, name: tc.name, args: tc.args || {} };
+      });
+      history.push({ role: "assistant", content: assistantText, toolCalls: turn.toolCalls });
+    } else {
+      // Server rejected `tools` mid-run → teach the model the text protocol
+      // once, then keep parsing TOOL: blocks from its replies.
+      if (native && turn.native === false && !fallbackNotified) {
+        fallbackNotified = true;
+        native = false;
+        ui.warn("provider rejected native tools — falling back to text protocol.");
+        history.push({
+          role: "user",
+          content: `Native tool calling is unavailable. Use this text protocol instead:\n\n${textProtocolPrompt()}\n\nContinue the task.`,
+        });
+      }
+      history.push({ role: "assistant", content: assistantText });
+      calls = parseToolCalls(assistantText).calls;
+    }
+
+    // Feed one tool result back in the right dialect: a real `tool` message
+    // for native turns (every tool_call_id must get a reply), a plain user
+    // turn for the text protocol.
+    const pushResult = (call, resultStr) => {
+      const trimmed = resultStr.length > 4000
+        ? resultStr.slice(0, 4000) + `\n... (truncated, ${resultStr.length - 4000} more chars)`
+        : resultStr;
+      if (nativeTurn && call.id) {
+        history.push({ role: "tool", toolCallId: call.id, name: call.name || "unknown", content: trimmed });
+      } else {
+        history.push({
+          role: "user",
+          content: `Tool ${call.name || "(unknown)"} result:\n${trimmed}\n\nContinue. Call the next tool, or call finish.`,
+        });
+      }
+    };
 
     if (calls.length === 0) {
       const trimmed = assistantText.trim();
@@ -262,22 +349,19 @@ export async function runAgent(task, opts = {}) {
     }
 
     // Special handling for `plan` tool: display nicely, mark plan shown.
-    if (calls.length === 1 && calls[0].name === "plan") {
+    if (calls.length === 1 && calls[0].name === "plan" && !calls[0].error) {
       try {
         const planText = await TOOLS.plan.run(calls[0].args);
         ui.heading("plan");
         console.log(ui.theme.value(planText));
         ui.blank();
         planShown = true;
-        history.push({
-          role: "user",
-          content: `Plan accepted. Begin executing step 1 now.\n${planText}`,
-        });
+        pushResult(calls[0], `Plan accepted. Begin executing step 1 now.\n${planText}`);
         clearBackups();
         continue;
       } catch (e) {
         ui.warn(`plan failed: ${e.message}`);
-        history.push({ role: "user", content: `Plan call failed: ${e.message}` });
+        pushResult(calls[0], `Plan call failed: ${e.message}`);
         continue;
       }
     }
@@ -290,7 +374,7 @@ export async function runAgent(task, opts = {}) {
       const call = calls[0];
       if (call.error) {
         ui.warn(`parse error: ${call.error}`);
-        history.push({ role: "user", content: `Your last tool call had an error: ${call.error}. Try again.` });
+        pushResult(call, `ERROR: ${call.error}. Try again.`);
         continue;
       }
 
@@ -312,15 +396,7 @@ export async function runAgent(task, opts = {}) {
         result = `ERROR: ${e.message}`;
       }
 
-      const resultStr = typeof result === "string" ? result : JSON.stringify(result);
-      const trimmed = resultStr.length > 4000
-        ? resultStr.slice(0, 4000) + `\n... (truncated, ${resultStr.length - 4000} more chars)`
-        : resultStr;
-
-      history.push({
-        role: "user",
-        content: `Tool ${call.name} result:\n${trimmed}\n\nContinue. Call the next tool, or call finish.`,
-      });
+      pushResult(call, typeof result === "string" ? result : JSON.stringify(result));
 
       if (call.name === "finish") {
         summary = call.args.summary || "(no summary)";
@@ -331,26 +407,66 @@ export async function runAgent(task, opts = {}) {
       continue;
     }
 
-    // Multiple calls (PARALLEL block)
-    ui.kv("tools (parallel)", calls.map((c) => c.name).join(", "));
-    const results = await executeToolsParallel(
-      calls.filter((c) => !c.error),
-      { yolo }
-    );
-    const combined = results.map((r) => {
-      if (r.ok) return `${r.name}: ${typeof r.result === "string" ? r.result.slice(0, 1000) : JSON.stringify(r.result).slice(0, 1000)}`;
-      return `${r.name}: ERROR: ${r.error}`;
-    }).join("\n---\n");
-    _previewResult(combined);
+    // Multiple calls. Parallel only when ALL are read-only/parallel-safe —
+    // this also fixes the old crash when a text PARALLEL: block contained
+    // a mutating tool (executeToolsParallel threw unhandled).
+    const allParallelSafe = calls.every((c) => !c.error && TOOLS[c.name]?.parallelSafe);
 
-    const parseErrors = calls.filter((c) => c.error).map((c) => `${c.name}: ${c.error}`).join("; ");
-    history.push({
-      role: "user",
-      content:
-        `Parallel tool results:\n${combined}\n` +
-        (parseErrors ? `\nParse errors: ${parseErrors}\n` : "") +
-        `\nContinue. Call the next tool, or call finish.`,
-    });
+    if (allParallelSafe) {
+      ui.kv("tools (parallel)", calls.map((c) => c.name).join(", "));
+      const results = await executeToolsParallel(calls, { yolo });
+      let ri = 0;
+      for (const call of calls) {
+        const r = results[ri++];
+        const str = r.ok
+          ? (typeof r.result === "string" ? r.result : JSON.stringify(r.result))
+          : `ERROR: ${r.error}`;
+        pushResult(call, str);
+        if (call.name === "finish") summary = call.args?.summary || "(no summary)";
+      }
+      _previewResult(results.map((r) => (r.ok ? `${r.name}: ok` : `${r.name}: ERROR: ${r.error}`)).join("\n"));
+      if (calls.some((c) => c.name === "finish")) {
+        ui.blank();
+        ui.ok("agent finished.");
+        break;
+      }
+      continue;
+    }
+
+    // Mixed/mutating multi-call turn → sequential, with per-call rollback.
+    ui.kv("tools (sequential)", calls.map((c) => c.name || "(parse error)").join(", "));
+    let finished = false;
+    for (const call of calls) {
+      if (call.error) {
+        ui.warn(`parse error: ${call.error}`);
+        pushResult(call, `ERROR: ${call.error}`);
+        continue;
+      }
+      ui.kv("tool", call.name);
+      let result;
+      try {
+        result = await executeTool(call.name, call.args, { yolo });
+        _previewResult(result);
+      } catch (e) {
+        const rolledBack = rollbackStep();
+        if (rolledBack > 0) {
+          ui.warn(`tool failed (${e.message}). rolled back ${rolledBack} mutation(s).`);
+        } else {
+          ui.error(`tool failed: ${e.message}`);
+        }
+        result = `ERROR: ${e.message}`;
+      }
+      pushResult(call, typeof result === "string" ? result : JSON.stringify(result));
+      if (call.name === "finish") {
+        summary = call.args.summary || "(no summary)";
+        finished = true;
+      }
+    }
+    if (finished) {
+      ui.blank();
+      ui.ok("agent finished.");
+      break;
+    }
   }
 
   if (steps >= maxSteps && !summary) {
@@ -365,16 +481,19 @@ export async function runAgent(task, opts = {}) {
   }
 
   // Disconnect MCP servers
-  try { await cleanupMcp(); } catch {}
+  try { await cleanupMcp(); } catch (e) { debugLog("mcp cleanup failed", e); }
   if (phoneToolCount > 0) {
-    try { await unregisterPhoneTools(); } catch {}
+    try { await unregisterPhoneTools(); } catch (e) { debugLog("phone tools unregister failed", e); }
   }
 
   ui.blank();
   ui.heading("summary");
   ui.body(summary || "(no summary)");
+  if (usageTotal.inputTokens || usageTotal.outputTokens) {
+    ui.muted(`tokens: ${usageTotal.inputTokens} in / ${usageTotal.outputTokens} out${usageTotal.estimatedRequests ? ` (${usageTotal.estimatedRequests} request(s) estimated)` : " (measured)"}`);
+  }
 
-  return { steps, summary, history, planShown };
+  return { steps, summary, history, planShown, usage: usageTotal };
 }
 
 function _previewResult(result) {

@@ -4,13 +4,15 @@ import { readFileSync, existsSync, writeFileSync, appendFileSync, mkdirSync } fr
 import { join } from "node:path";
 import { APP_DIR } from "../ui.js";
 import * as ui from "../ui.js";
+import { debugLog } from "../debug.js";
 
 const HISTORY_FILE = join(APP_DIR, "history.jsonl");
 
 // API keys / tokens must never land in history. Masked before writing.
 // Covers the common key shapes: sk- (OpenAI), gsk- (Groq), hf_ (HuggingFace),
-// ghp_/github_pat_ (GitHub), xoxb-/xoxp- (Slack), co_ (Cohere).
-const SECRET_RE = /\b(sk-|gsk-|hf_|ghp_|github_pat_|xoxb-|xoxp-|co_)[A-Za-z0-9_-]{6,}/g;
+// ghp_/github_pat_ (GitHub), xoxb-/xoxp- (Slack), co_ (Cohere),
+// oc_sk_ (OpenCode Zen/Go, v1.5.0).
+const SECRET_RE = /\b(sk-|gsk-|hf_|ghp_|github_pat_|xoxb-|xoxp-|co_|oc_sk_)[A-Za-z0-9_-]{6,}/g;
 
 function maskSecrets(text) {
   return String(text).replace(SECRET_RE, "$1…[masked]");
@@ -22,6 +24,9 @@ function maskArgs(cmd, args) {
   const out = [...(args || [])];
   if (cmd === "auth set" && out.length > 0) out[0] = "[masked]";
   else if (cmd === "auth add" && out.length > 1) out[1] = "[masked]";
+  // v1.5.0 fix: `auth key add <name> <key>` used to land in history.json
+  // with the key in cleartext.
+  else if (cmd === "auth key add" && out.length > 1) out[1] = "[masked]";
   return out;
 }
 
@@ -166,5 +171,7 @@ export function recordCommand(cmd, args) {
       args: maskSecrets(maskArgs(cmd, args).join(" ")),
     });
     appendFileSync(HISTORY_FILE, maskSecrets(entry) + "\n");
-  } catch {}
+  } catch (e) {
+    debugLog("history append failed", e);
+  }
 }

@@ -1,7 +1,7 @@
 {
   "name": "@thestrongestoftomorrow/devbuddy",
-  "version": "1.4.0",
-  "description": "AI-powered developer CLI with live themes, custom providers, named keys, context compaction, unified chat+agent REPL, streaming, MCP server, phone control, sub-agents, conventional commit generation, code review, and diagnostics.",
+  "version": "1.5.0",
+  "description": "AI-powered developer CLI with native tool calling (OpenAI + Anthropic) and text fallback, 17 providers incl. OpenCode Zen/Go, measured token-usage tracking, auto-compaction, live themes, custom providers, named keys, unified chat+agent REPL, streaming, MCP server, phone control, sub-agents, conventional commit generation, code review, and diagnostics.",
   "type": "module",
   "main": "src/index.js",
   "bin": {
@@ -12,7 +12,7 @@
   },
   "scripts": {
     "start": "node bin/devbuddy.js",
-    "test": "node test/smoke.mjs",
+    "test": "node test/smoke.mjs && node test/unit.mjs",
     "test:help": "node bin/devbuddy.js --help"
   },
   "keywords": [
@@ -31,7 +31,10 @@
     "chat",
     "llm",
     "agentic",
-    "custom-providers"
+    "custom-providers",
+    "opencode",
+    "tool-calling",
+    "usage-tracking"
   ],
   "author": "TheStrongestOfTomorrow",
   "license": "MIT",

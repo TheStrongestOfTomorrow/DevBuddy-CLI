@@ -30,8 +30,10 @@ import { register as registerHistory }    from "./commands/history.js";
 import { register as registerPhone }      from "./commands/phone.js";
 import { register as registerFeatures }   from "./commands/features.js";
 import { register as registerBenchmark }  from "./commands/benchmark.js";
+import { register as registerUsage }      from "./commands/usage.js";
 import { recordCommand }                  from "./commands/history.js";
 import { launchUnified }                  from "./commands/repl.js";
+import { debugLog }                       from "./debug.js";
 
 const SKIP_UPDATE_FOR = new Set([
   "onboard", "update", "auth", "config", "todo", "chat", "init", "help", "mcp", "remote",
@@ -71,9 +73,10 @@ export function run() {
       "  todo                    Manage quick todos.\n" +
       "  auth                    Manage API keys and custom providers across providers.\n" +
       "  benchmark               Benchmark response latency across configured providers.\n" +
+      "  usage                   Token usage per provider/model (measured from API responses).\n" +
       "  config                  View, edit, export, and import settings.\n" +
       "  update                  Check for and install updates.\n\n" +
-      "Providers: HuggingFace (free) · OpenAI · Anthropic · Groq (free) · OpenRouter · Ollama · Together · Mistral · Cohere + Custom Providers\n" +
+      "Providers: OpenCode Zen · OpenCode Go · HuggingFace (free) · OpenAI · Anthropic · Google Gemini (free tier) · DeepSeek · xAI Grok · Groq (free) · OpenRouter · Ollama · Together · Mistral · Cohere · Cerebras (free) · Perplexity · GitHub Models (free) + Custom Providers\n" +
       "Project context: ./DEVBUDDY.md → ~/.devbuddy/DEVBUDDY.md\n" +
       "MCP: ~/.devbuddy/mcp.json | ./.devbuddy/mcp.json\n" +
       "Storage: ~/.devbuddy/  (config.json, chats/, todos.json, history.jsonl)"
@@ -119,9 +122,13 @@ export function run() {
           }
           recordCommand(path.join(" "), args);
         }
+      } else {
+        // v1.5.0 fix: bare `devbuddy` (the root REPL) never appeared in
+        // command history — record it as "repl".
+        recordCommand("repl", process.argv.slice(2));
       }
-    } catch {
-      // History recording
+    } catch (e) {
+      debugLog("history recording failed", e);
     }
   });
 
@@ -147,6 +154,7 @@ export function run() {
   registerPhone(program);
   registerFeatures(program);
   registerBenchmark(program);
+  registerUsage(program);
 
   const cmdName = process.argv[2] && !process.argv[2].startsWith("-") ? process.argv[2] : undefined;
   const cfg = loadConfig();

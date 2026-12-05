@@ -11,7 +11,7 @@
 // GitHub issues. `--live` additionally pings the active AI provider (~8
 // tokens). Exits 1 when anything is broken, so it can be used in scripts.
 
-import { readFileSync, existsSync, readdirSync } from "node:fs";
+import { readFileSync, existsSync, readdirSync, statSync } from "node:fs";
 import { execSync } from "node:child_process";
 import { join } from "node:path";
 import { APP_DIR, CONFIG_FILE, TODOS_FILE, getVersion } from "../ui.js";
@@ -206,6 +206,30 @@ async function checkLive() {
 }
 
 // --- storage ---------------------------------------------------------------
+
+// v1.5.0: config.json holds API keys — flag world/group-readable files.
+// (loadConfig now tightens to 0600 automatically; this verifies it stuck.)
+function checkConfigPerms() {
+  if (process.platform === "win32") {
+    return row("storage", "config-perms", "config perms", "ok",
+      "POSIX modes not applicable on Windows (ACL-based)");
+  }
+  if (!existsSync(CONFIG_FILE)) {
+    return row("storage", "config-perms", "config perms", "ok", "no config yet (created 0600 on first run)");
+  }
+  try {
+    const mode = statSync(CONFIG_FILE).mode & 0o777;
+    if (mode & 0o077) {
+      return row("storage", "config-perms", "config perms", "broken",
+        `config.json is ${mode.toString(8)} — API keys readable by other users`,
+        "chmod 600 ~/.devbuddy/config.json (any devbuddy command also fixes it automatically)");
+    }
+    return row("storage", "config-perms", "config perms", "ok", `config.json is ${mode.toString(8)} (owner-only)`);
+  } catch (e) {
+    return row("storage", "config-perms", "config perms", "broken",
+      `cannot stat config.json: ${e.message}`, "check ~/.devbuddy/ permissions");
+  }
+}
 
 function checkChats() {
   const global = countChats(join(APP_DIR, "chats"));
@@ -474,7 +498,8 @@ async function collectRows(cfg, opts) {
   rows.push(checkTheme(cfg));
   if (opts.live) rows.push(await checkLive());
 
-  // storage (4)
+  // storage (5)
+  rows.push(checkConfigPerms());
   rows.push(checkChats());
   rows.push(checkTodos());
   rows.push(checkHistory());

@@ -1,5 +1,44 @@
 # Changelog
 
+## [1.5.0] — 2026-12-04
+
+### Added
+
+- **8 new providers (17 built-ins total)** — **OpenCode Zen** (`opencode_zen`, pay-as-you-go gateway at `https://opencode.ai/zen/v1`) and **OpenCode Go** (`opencode_go`, $10/mo coding-model subscription at `https://opencode.ai/zen/go/v1`) share one `OPENCODE_API_KEY`; both send the `x-opencode-session` header OpenCode asks clients for (one stable ID per CLI session, used for routing + prompt caching). Also: **DeepSeek** (`deepseek-flash` / `deepseek-v4-pro`), **Google Gemini** (free tier, OpenAI-compatible endpoint), **xAI Grok**, **Cerebras** (free tier, ultra-fast), **Perplexity** (search-augmented `sonar` models), and **GitHub Models** (free with a PAT). `devbuddy auth model` fetches each gateway's live catalog — OpenCode's rotates weekly.
+- **Native tool calling in the agent** — real JSON tool schemas via the OpenAI `tools`/`tool_calls` and Anthropic `tools`/`tool_use` APIs. The agent loop speaks a dialect-neutral history that `completeWithTools()` translates per provider; tool results return as proper `tool` messages (OpenAI) or merged `tool_result` blocks (Anthropic). Every registered tool (incl. MCP/phone tools) is exposed with its existing `inputSchema`.
+- **Automatic plain-text fallback** — providers without native tools (Cohere, legacy completions/responses) use the `TOOL:` text protocol from the start; servers that reject `tools` with a 400 (older Ollama, small gateways) are downgraded **mid-run** with the protocol injected once. The run header shows which mode is active.
+- **Measured token-usage tracking** — every provider path (chat, streaming, legacy, responses, Anthropic, Cohere, tool turns) records the API's `usage` block. Streams request `stream_options.include_usage` and retry once without it if the server 400s. New **`devbuddy usage`** command (`--json`, `--reset`) with per-provider/model lifetime totals in `~/.devbuddy/usage.json` (counters only — no prompts stored). REPL **`/cost`** shows measured session + lifetime tokens; requests without an API usage block are estimated (chars/4) and flagged. The agent summary reports per-run token totals.
+- **Auto-compaction** — the REPL compacts long conversations into an AI summary automatically at `autoCompactAt` messages (default 30; `autoCompact false` disables). Previously the loop silently sent only the last 20 messages, dropping older context with no summary.
+- **Request timeouts** — all provider HTTP is bounded (`DEVBUDDY_REQUEST_TIMEOUT_MS`, default 120s; streams `DEVBUDDY_STREAM_TIMEOUT_MS`, default 10 min; model-list fetches 15s). Timeouts produce a clear error instead of hanging forever.
+- **`DEVBUDDY_DEBUG=1`** — swallowed errors (model-list fetches, MCP cleanup, history writes, usage persistence, stream SSE parse failures, corrupt config…) now leave a stderr trace instead of vanishing into `catch {}`.
+- **`config-perms` feature row** — `devbuddy features` (storage) verifies `config.json` is owner-only.
+- **Unit-test suite** — `test/unit.mjs` (19 checks): text-protocol parser, neutral↔OpenAI/Anthropic conversion (incl. consecutive tool-result merging), native-support detection, tool schema validity, allowlist enforcement, write/edit rollback, usage estimation/recording, config hardening. `npm test` runs both suites: **65 checks** (46 smoke + 19 unit), all offline.
+- **Smoke-suite additions** — native tool-calling agent runs end-to-end in both dialects against new mock routes, tools-rejection fallback, `DEVBUDDY_AGENT_MAX_STEPS`, measured usage (ask + `/cost` + `usage --json`), 0600 perms, env-var key switch, named-key scoping on switch/clear, `auth key add` masking, `/model` persistence, auto-compaction, custom providers in `/provider`.
+
+### Fixed
+
+- **`config.json` was world-readable (0644)** — it stores API keys. Now written `0600`, and existing loose permissions are tightened on the next load (POSIX; best-effort on other platforms).
+- **`auth switch` accepted a keyless provider** when *any* named key was active — even one bound to a different provider — and ignored env-var keys. It now resolves the key exactly like requests do (`getProviderKey`) and suggests the provider's env var when no key exists.
+- **`auth clear` left a bound named key selected**, silently authenticating requests for the "cleared" provider. It now unselects named keys bound to the cleared provider.
+- **`auth key add <name> <key>` landed in history cleartext** — positional masking only covered `auth set`/`auth add`. Added, plus `oc_sk_` (OpenCode) key shapes in the secret regex.
+- **`DEVBUDDY_AGENT_MAX_STEPS` was ignored** — quoted in the system prompt but never applied. Precedence is now `--max-steps` > env > config `agentMaxSteps` > 20 (both CLI and REPL).
+- **REPL `/model` persisted only to the chat record** — `ask` and future sessions reverted to the old model. It now saves to the provider config like `devbuddy auth model`.
+- **`/provider` and `/agents` hid custom providers** — listings (and the unknown-provider error) now include them, marked `(custom)`.
+- **Text `PARALLEL:` blocks with mutating tools crashed the agent** — `executeToolsParallel` threw unhandled. Multi-call turns now run in parallel only when every call is read-only/parallel-safe, otherwise sequentially with per-call rollback. Native multi-call turns get the same treatment, and `finish` inside a multi-call turn is honored.
+- **The agent sent its system prompt as a `user` message** — now a proper `system` turn (Anthropic extracts it into the `system` field).
+- **Compaction archive grew without bound** — `uncompressedHistory` is capped at 500 messages.
+- **Corrupt config lost `createdAt`** on the fallback path (and failed silently) — defaults now include it, with a debug trace.
+- **The root REPL never appeared in command history** — bare `devbuddy` is recorded as `repl`.
+
+### Changed
+
+- Provider auth/header construction centralized (`_authHeaders`) — OpenRouter referer/title and OpenCode session headers apply consistently across every dialect, including model-list fetches.
+- Anthropic text extraction joins all `text` blocks (previously only the first block, which breaks tool-use replies).
+- Removed the dead `experimentalCustomEndpoints` flag (listed since v1.3.0, never consumed) from config defaults, help, and reset.
+- `npm test` = `node test/smoke.mjs && node test/unit.mjs`.
+
+---
+
 ## [1.4.0] — 2026-12-04
 
 ### Added

@@ -1,11 +1,30 @@
 // Persistent config + todos storage under ~/.devbuddy/
 // Plain JSON files, no external deps.
 
-import { mkdirSync, readFileSync, writeFileSync, existsSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync, existsSync, chmodSync, statSync } from "node:fs";
 import { APP_DIR, CONFIG_FILE, TODOS_FILE } from "./ui.js";
+import { debugLog } from "./debug.js";
 
 function ensureDir() {
-  if (!existsSync(APP_DIR)) mkdirSync(APP_DIR, { recursive: true });
+  if (!existsSync(APP_DIR)) mkdirSync(APP_DIR, { recursive: true, mode: 0o700 });
+}
+
+// v1.5.0 security fix: config.json holds API keys but was created 0644
+// (world-readable). Write it 0600 and tighten pre-existing files on load.
+// chmod is best-effort — Windows/ACL filesystems may not support POSIX modes.
+function tightenPerms(file) {
+  if (process.platform === "win32") return;
+  try {
+    const mode = statSync(file).mode & 0o777;
+    if (mode & 0o077) chmodSync(file, 0o600);
+  } catch (e) {
+    debugLog(`could not tighten permissions on ${file}`, e);
+  }
+}
+
+function writePrivate(file, data) {
+  writeFileSync(file, data, { mode: 0o600 });
+  tightenPerms(file); // also fixes files that already existed as 0644
 }
 
 // --- Config schema ---
@@ -49,7 +68,9 @@ const DEFAULT_CONFIG = {
   experimentalRemoteAI: false,   // SSH / Claude Desktop remote connector
   experimentalActAsMcp: false,   // run devbuddy as an MCP server
   experimentalCommandGuard: false, // dry-run preview command execution
-  experimentalCustomEndpoints: false, // raw raw custom endpoint overrides
+  // Context management (v1.5.0)
+  autoCompact: true,             // auto-compact long REPL conversations
+  autoCompactAt: 30,             // message-count threshold for auto-compaction
 
   // Phone control (experimental, Ollama-only, strict trust gate)
   phoneControlEnabled: false,    // master toggle
@@ -90,22 +111,26 @@ export function loadConfig() {
   ensureDir();
   if (!existsSync(CONFIG_FILE)) {
     const init = { ...DEFAULT_CONFIG, createdAt: new Date().toISOString() };
-    writeFileSync(CONFIG_FILE, JSON.stringify(init, null, 2));
+    writePrivate(CONFIG_FILE, JSON.stringify(init, null, 2));
     return init;
   }
+  tightenPerms(CONFIG_FILE);
   try {
     const raw = readFileSync(CONFIG_FILE, "utf8");
     let parsed = JSON.parse(raw);
     parsed = migrateV2ToV3(parsed);
     return { ...DEFAULT_CONFIG, ...parsed, providers: { ...DEFAULT_CONFIG.providers, ...parsed.providers }, customProviders: { ...parsed.customProviders }, namedKeys: { ...parsed.namedKeys } };
-  } catch {
-    return { ...DEFAULT_CONFIG };
+  } catch (e) {
+    // Corrupt config used to silently reset (and lose createdAt). Keep a
+    // debug trace and a valid shape so callers don't crash on null fields.
+    debugLog("config.json unreadable/corrupt — using defaults for this run", e);
+    return { ...DEFAULT_CONFIG, createdAt: new Date().toISOString() };
   }
 }
 
 export function saveConfig(cfg) {
   ensureDir();
-  writeFileSync(CONFIG_FILE, JSON.stringify(cfg, null, 2));
+  writePrivate(CONFIG_FILE, JSON.stringify(cfg, null, 2));
 }
 
 export function setConfigKey(key, value) {

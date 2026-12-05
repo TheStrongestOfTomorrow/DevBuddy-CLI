@@ -1,9 +1,9 @@
-// Offline smoke tests for DevBuddy CLI (v1.4.0+).
+// Offline smoke tests for DevBuddy CLI (v1.5.0+).
 //
 // Runs the REAL CLI in child processes against an isolated HOME and a local
 // mock OpenAI-compatible provider — no API keys, no internet needed.
 //
-//   npm test
+//   npm test          (this file + test/unit.mjs)
 //
 // Covers: help/version, todos (edit/prio/--json/validation), config
 // (theme validation, safe import/export), ask (--json, stdin, --file),
@@ -11,9 +11,16 @@
 // /theme //export //new, chat-id traversal guard, features --json,
 // history recording, and unit checks for edit_file `$` handling,
 // suggestions, and ANSI-safe box helpers.
+//
+// v1.5.0 additions: new provider registry (OpenCode Zen/Go + 6 more),
+// 0600 config perms, measured token usage (ask/usage//cost), native
+// tool-calling agent e2e (OpenAI + Anthropic dialects), text-protocol
+// fallback, DEVBUDDY_AGENT_MAX_STEPS, env-var key switch, named-key
+// scoping on switch/clear, `auth key add` masking, /model persistence,
+// auto-compaction, custom providers in /provider, config-perms feature row.
 
 import { spawnSync, spawn } from "node:child_process";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, readdirSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, readdirSync, statSync, chmodSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -88,9 +95,9 @@ function writeConfig(overrides = {}) {
 }
 writeConfig();
 
-function run(args, { input = "", cwd = PROJECT } = {}) {
+function run(args, { input = "", cwd = PROJECT, env = {} } = {}) {
   const r = spawnSync(process.execPath, [BIN, ...args], {
-    env: { ...process.env, HOME, USERPROFILE: HOME, NO_COLOR: "1" },
+    env: { ...process.env, HOME, USERPROFILE: HOME, NO_COLOR: "1", ...env },
     cwd,
     input,
     encoding: "utf8",
@@ -361,6 +368,189 @@ test("history records commands", () => {
   const r = run(["history", "-n", "10"]);
   assert.equal(r.status, 0);
   assert.ok(r.stdout.includes("todo list"));
+});
+
+// --- v1.5.0: providers, security, usage, native tools, auto-compaction ------------------------
+
+test("auth providers lists the v1.5.0 providers", () => {
+  const r = run(["auth", "providers"]);
+  assert.equal(r.status, 0, r.stderr);
+  for (const id of ["opencode_zen", "opencode_go", "deepseek", "gemini", "xai", "cerebras", "perplexity", "github_models"]) {
+    assert.ok(r.stdout.includes(id), `provider list should include ${id}`);
+  }
+});
+
+test("config.json is tightened to 0600 (API keys are private)", () => {
+  if (process.platform === "win32") return; // POSIX modes only
+  writeConfig(); // writes with default (world-readable) mode
+  chmodSync(join(APP, "config.json"), 0o644);
+  run(["config", "get", "theme"]); // any command loads config → tightens
+  const mode = statSync(join(APP, "config.json")).mode & 0o777;
+  assert.equal(mode, 0o600, `config.json should be 0600, got ${mode.toString(8)}`);
+});
+
+test("ask records MEASURED token usage from the provider", () => {
+  writeConfig();
+  run(["usage", "--reset"]);
+  const r = run(["ask", "count me", "--json"]);
+  assert.equal(r.status, 0, r.stderr);
+  const u = run(["usage", "--json"]);
+  assert.equal(u.status, 0, u.stderr);
+  const agg = JSON.parse(u.stdout);
+  assert.ok(agg.total.requests >= 1, "usage should record the ask request");
+  assert.equal(agg.total.inputTokens, 11, "prompt tokens come from the mock's usage block");
+  assert.equal(agg.total.outputTokens, 7, "completion tokens come from the mock's usage block");
+  assert.equal(agg.total.estimatedRequests, 0, "stream usage chunk should make this measured");
+  assert.ok(agg.byModel["mock-a/mock-model-a"], "per-model row expected");
+});
+
+test("usage --reset clears the counters", () => {
+  run(["usage", "--reset"]);
+  const u = run(["usage", "--json"]);
+  const agg = JSON.parse(u.stdout);
+  assert.equal(agg.total.requests, 0);
+});
+
+// Agent end-to-end runs: each in its own project dir so markers don't collide.
+
+function agentProject(name, providerId, type, route) {
+  const dir = join(PROJECT, name);
+  mkdirSync(dir, { recursive: true });
+  const base = writeConfig();
+  writeConfig({
+    ...base,
+    agentEnabled: true,
+    provider: providerId,
+    providers: { ...base.providers, [providerId]: { apiKey: "KEY-T", model: "mock-tool-model" } },
+    customProviders: {
+      ...base.customProviders,
+      [providerId]: { id: providerId, name: `Mock ${name}`, type, baseUrl: `${BASE}/${route}`, defaultModel: "mock-tool-model", models: ["mock-tool-model"], isCustom: true },
+    },
+  });
+  return dir;
+}
+
+test("agent: native OpenAI tool calling end-to-end", () => {
+  const dir = agentProject("agent-native", "mock-t", "openai_chat", "t");
+  const r = run(["agent", "run", "create", "the", "marker", "file", "--yolo"], { cwd: dir });
+  assert.equal(r.status, 0, r.stderr);
+  assert.ok(r.stdout.includes("native function calling"), "should announce native tool mode");
+  assert.ok(r.stdout.includes("native run complete"), "finish summary expected");
+  assert.equal(readFileSync(join(dir, "agent-marker.txt"), "utf8"), "native-tool-ok");
+  assert.ok(r.stdout.includes("tokens:"), "agent should report token usage");
+  writeConfig();
+});
+
+test("agent: native Anthropic tool_use end-to-end", () => {
+  const dir = agentProject("agent-ant", "mock-ant", "anthropic_messages", "ant");
+  const r = run(["agent", "run", "create", "the", "marker", "file", "--yolo"], { cwd: dir });
+  assert.equal(r.status, 0, r.stderr);
+  assert.ok(r.stdout.includes("native function calling"), "anthropic dialect supports native tools");
+  assert.ok(r.stdout.includes("anthropic run complete"), "finish summary expected");
+  assert.equal(readFileSync(join(dir, "ant-marker.txt"), "utf8"), "anthropic-tool-ok");
+  writeConfig();
+});
+
+test("agent: falls back to TOOL: text protocol when server rejects tools", () => {
+  const dir = agentProject("agent-fallback", "mock-badtools", "openai_chat", "badtools");
+  const r = run(["agent", "run", "create", "the", "marker", "file", "--yolo"], { cwd: dir });
+  assert.equal(r.status, 0, r.stderr);
+  assert.ok(r.stdout.includes("falling back to text protocol"), "downgrade should be announced");
+  assert.ok(r.stdout.includes("fallback run complete"), "finish summary expected");
+  assert.equal(readFileSync(join(dir, "fallback-marker.txt"), "utf8"), "text-tool-ok");
+  writeConfig();
+});
+
+test("agent: DEVBUDDY_AGENT_MAX_STEPS is honored", () => {
+  const dir = agentProject("agent-loop", "mock-loop", "openai_chat", "loop");
+  writeFileSync(join(dir, "loop.txt"), "round and round");
+  const r = run(["agent", "run", "loop", "forever", "--yolo"], { cwd: dir, env: { DEVBUDDY_AGENT_MAX_STEPS: "1" } });
+  assert.equal(r.status, 0, r.stderr);
+  assert.ok(r.stdout.includes("max-steps: 1"), `env should set max-steps, got: ${r.stdout.slice(0, 400)}`);
+  assert.ok(r.stdout.includes("hit max-steps (1)"), "loop should stop at the env limit");
+  writeConfig();
+});
+
+test("auth switch accepts an env-var key (no stored key needed)", () => {
+  writeConfig();
+  const r = run(["auth", "switch", "gemini"], { env: { GEMINI_API_KEY: "env-key-for-test" } });
+  assert.equal(r.status, 0, r.stderr);
+  assert.ok(r.stdout.includes("Google Gemini"));
+  writeConfig();
+});
+
+test("auth switch rejects a named key bound to a DIFFERENT provider", () => {
+  writeConfig({
+    namedKeys: { "b-key": { name: "b-key", key: "KEY-B-NAMED", provider: "mock-b" } },
+    activeKeyName: "b-key",
+  });
+  const r = run(["auth", "switch", "deepseek"], { env: { DEEPSEEK_API_KEY: "" } });
+  assert.equal(r.status, 1, "switching to a keyless provider must fail even with an active named key");
+  writeConfig();
+});
+
+test("auth clear unselects a named key bound to the cleared provider", () => {
+  writeConfig({
+    namedKeys: { "a-key": { name: "a-key", key: "KEY-A-NAMED", provider: "mock-a" } },
+    activeKeyName: "a-key",
+  });
+  const r = run(["auth", "clear", "mock-a"]);
+  assert.equal(r.status, 0, r.stderr);
+  const cfg = JSON.parse(readFileSync(join(APP, "config.json"), "utf8"));
+  assert.equal(cfg.activeKeyName, null, "bound named key should be unselected");
+  writeConfig();
+});
+
+test("history masks `auth key add` secrets (incl. oc_sk_ keys)", () => {
+  const r = run(["auth", "key", "add", "smokekey", "oc_sk_SUPERSECRET123456"]);
+  assert.equal(r.status, 0, r.stderr);
+  const hist = readFileSync(join(APP, "history.jsonl"), "utf8");
+  assert.ok(!hist.includes("SUPERSECRET"), "key must not land in history cleartext");
+  assert.ok(hist.includes("auth key add"), "command itself should be recorded");
+});
+
+test("REPL /model persists to the provider config (not just the chat)", () => {
+  writeConfig();
+  const r = run([], { input: "/model mock-model-persisted\n/exit\n" });
+  assert.equal(r.status, 0, r.stderr);
+  const cfg = JSON.parse(readFileSync(join(APP, "config.json"), "utf8"));
+  assert.equal(cfg.providers["mock-a"].model, "mock-model-persisted");
+  writeConfig();
+});
+
+test("REPL auto-compacts at the configured threshold", () => {
+  writeConfig({ autoCompactAt: 4 });
+  const r = run([], { input: "first message\nsecond message\n/exit\n" });
+  assert.equal(r.status, 0, r.stderr);
+  assert.ok(r.stdout.includes("auto-compacting"), "threshold should trigger auto-compaction");
+  assert.ok(r.stdout.includes("Context compacted"), "compaction should succeed against the mock");
+  writeConfig();
+});
+
+test("REPL /cost reports measured session usage", () => {
+  writeConfig();
+  const r = run([], { input: "hello usage\n/cost\n/exit\n" });
+  assert.equal(r.status, 0, r.stderr);
+  assert.ok(r.stdout.includes("11 in / 7 out"), `measured tokens expected, got: ${r.stdout}`);
+  assert.ok(r.stdout.includes("all measured"), "no estimates when the API reports usage");
+});
+
+test("REPL /provider lists custom providers too", () => {
+  writeConfig();
+  const r = run([], { input: "/provider\n/exit\n" });
+  assert.equal(r.status, 0, r.stderr);
+  assert.ok(r.stdout.includes("mock-a"), "custom provider should be listed");
+  assert.ok(r.stdout.includes("(custom)"), "custom tag expected");
+  assert.ok(r.stdout.includes("opencode_zen"), "new built-ins should be listed");
+});
+
+test("features reports config-perms in storage category", () => {
+  const r = run(["features", "--category", "storage", "--json"]);
+  assert.equal(r.status, 0, r.stderr);
+  const report = JSON.parse(r.stdout);
+  const perms = report.features.find((f) => f.id === "config-perms");
+  assert.ok(perms, "config-perms row expected");
+  assert.equal(perms.status, "ok", "config should be 0600 after earlier tests");
 });
 
 // --- unit checks (import src with isolated HOME) ----------------------------------------------

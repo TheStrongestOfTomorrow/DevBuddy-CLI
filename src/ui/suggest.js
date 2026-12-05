@@ -39,7 +39,7 @@ export const SLASH_COMMANDS = [
   { cmd: "/context",  desc: "show DEVBUDDY.md path" },
   { cmd: "/reset",    desc: "clear conversation history (keeps chat)" },
   { cmd: "/agents",   desc: "list available sub-agent models" },
-  { cmd: "/cost",     desc: "estimate tokens used so far" },
+  { cmd: "/cost",     desc: "token usage — measured per request (v1.5.0)" },
   { cmd: "/thinking", desc: "toggle thinking mode (step-by-step reasoning)" },
   { cmd: "/mode",     desc: "show current mode" },
 ];

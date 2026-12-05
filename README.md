@@ -1,14 +1,39 @@
 # devbuddy
 
-> **v1.4.0** — AI-powered dev CLI with unified chat + agent REPL, **streaming responses**, **live UI themes (dark/light/auto)**, **thinking mode toggle**, **DevBuddy as an MCP server**, **phone control (ADB/Shizuku)**, **Ollama support (no API key needed)**, 9 providers, sub-agents, **commit/review/doctor/features** commands, and dual-channel auto-update. Inspired by Gemini CLI, Qwen CLI, OpenClaude, Hermes, Aider, Cline, ClosePaw — still smaller than all of them.
+> **v1.5.0** — AI-powered dev CLI with unified chat + agent REPL, **native tool calling (OpenAI + Anthropic) with automatic text fallback**, **streaming responses**, **measured token-usage tracking**, **live UI themes (dark/light/auto)**, **thinking mode toggle**, **DevBuddy as an MCP server**, **phone control (ADB/Shizuku)**, **Ollama support (no API key needed)**, 17 providers incl. **OpenCode Zen & OpenCode Go**, sub-agents, **commit/review/doctor/features/usage** commands, and dual-channel auto-update. Inspired by Gemini CLI, Qwen CLI, OpenClaude, Hermes, Aider, Cline, ClosePaw — still smaller than all of them.
 
-[![Version](https://img.shields.io/badge/version-1.4.0-cyan)](#)
+[![Version](https://img.shields.io/badge/version-1.5.0-cyan)](#)
 [![License](https://img.shields.io/badge/license-MIT-blue)](#)
 [![Node](https://img.shields.io/badge/node-%3E%3D18-green)](#)
 
 ---
 
-## What's new in v1.4.0
+## What's new in v1.5.0
+
+- 🔌 **8 new providers — OpenCode Zen, OpenCode Go + 6 more.** One `OPENCODE_API_KEY` unlocks the Zen pay-as-you-go gateway (`opencode_zen`) and the $10/mo Go coding-model subscription (`opencode_go`); requests send the `x-opencode-session` header OpenCode asks for, and `devbuddy auth model` fetches the **live** catalog (it rotates weekly). Also new: **DeepSeek**, **Google Gemini** (free tier), **xAI Grok**, **Cerebras** (free, ultra-fast), **Perplexity** (search-augmented), and **GitHub Models** (free with a PAT). That's 17 built-ins + unlimited custom providers.
+- 🧠 **Native tool calling for the agent** — the agent now sends real JSON tool schemas via the OpenAI `tools` and Anthropic `tools`/`tool_use` APIs instead of asking the model to type `TOOL:` blocks. Tool results go back as proper `tool`/`tool_result` messages. If a server rejects `tools` (older Ollama, small gateways), the agent **automatically falls back to the plain-text protocol** mid-run — nothing breaks.
+- 📊 **Real token-usage tracking** — every request records the provider's own `usage` block (streams too, via `stream_options.include_usage`). New **`devbuddy usage`** command shows per-provider/model totals (`--json`, `--reset`); REPL **`/cost`** shows measured session + lifetime tokens. Requests without an API usage block are estimated (chars/4) and clearly flagged — no more pretending estimates are measurements.
+- 🔐 **API keys are private now** — `config.json` is written `0600` (owner-only) and pre-existing world-readable configs are tightened on the next run. `devbuddy features` gained a `config-perms` check. `auth key add` secrets (incl. `oc_sk_` OpenCode keys) are masked in command history.
+- 🗜️ **Auto-compaction** — long REPL conversations compact into an AI summary automatically at a message threshold (`autoCompactAt`, default 30; disable with `autoCompact false`). Previously the loop silently dropped everything past the last 20 messages. The compaction archive is also capped (500 messages) instead of growing forever.
+- ⏱️ **Provider requests have timeouts** — a hung endpoint can't freeze the CLI anymore (120s default, `DEVBUDDY_REQUEST_TIMEOUT_MS`; streams 10 min, `DEVBUDDY_STREAM_TIMEOUT_MS`).
+- 🧪 **65-check offline test suite** — 46 end-to-end checks (now incl. native tool-calling agent runs in **both** dialects, the fallback path, usage, perms, auto-compaction) + a new 19-check unit suite (`test/unit.mjs`) for the tool parser, dialect conversion, allowlist, and rollback.
+
+### 🛠️ Bug-fix sweep (v1.5.0)
+
+- 🔀 **`auth switch` validates keys correctly** — it accepted *any* active named key (even one bound to a different provider) and ignored env vars. It now resolves the key exactly like requests do, and tells you the env-var name when one exists.
+- 🧹 **`auth clear` unselects bound named keys** — clearing a provider used to leave its named key active, silently authenticating "keyless" requests.
+- 🐛 **`DEVBUDDY_AGENT_MAX_STEPS` works** — the env var was quoted in the prompt but never honored. Precedence: `--max-steps` > env > config > 20.
+- 💾 **REPL `/model` persists** — it only saved to the chat record, so `ask` and future sessions reverted. It now saves to the provider config like `devbuddy auth model`.
+- 📋 **`/provider` lists custom providers** (and marks them `(custom)`); `/agents` too.
+- 🧯 **Parallel-block crash fixed** — a text `PARALLEL:` block containing a mutating tool threw unhandled; multi-call turns now run sequentially with per-call rollback unless every call is read-only.
+- 🕵️ **Silent failures leave a trace** — ~20 `catch {}` blocks now log through `DEVBUDDY_DEBUG=1` (model-list fetches, MCP cleanup, history writes, usage persistence…). The root REPL is recorded in history (as `repl`), and a corrupt config no longer loses `createdAt`.
+- 🧽 **Dead `experimentalCustomEndpoints` flag removed** — it was listed in config help since v1.3.0 but never did anything.
+
+See [CHANGELOG.md](./CHANGELOG.md) for the full list.
+
+---
+
+## What was new in v1.4.0
 
 - 🎨 **Live UI themes + refresh** — `devbuddy config set theme dark|light|auto` finally *does* something (the setting existed since v1.0.0 but was never applied). `light` uses darker, saturated colors readable on light terminals; `auto` detects your background. Switch live in the REPL with `/theme <name>`. The whole UI got a refresh: a width-aware welcome banner (borders align even with colored content), grouped `/help`, a richer `/mode`, and a spinner that shows elapsed time.
 - ⌨️ **Fish-style ↑/↓ history** in the REPL input line — walk previous messages while keeping your current draft. **Ctrl-C clears the line** instead of killing the session, and **Ctrl-C/Ctrl-D on an empty line save the chat before exiting** (they used to `process.exit()` mid-read and lose it).
@@ -31,7 +56,7 @@ See [CHANGELOG.md](./CHANGELOG.md) for the full list.
 
 ---
 
-## What's new in v1.3.0
+## What was new in v1.3.0
 
 - 🔌 **Custom API Providers & Endpoint Types** — create and use custom providers with your own Base URLs and endpoint formats using `devbuddy auth provider add <id> --base-url <url> --type <type>`. Supports `openai_chat` (`/chat/completions`), `openai_completions` (`/completions`), `openai_responses` (`/responses`), and `anthropic_messages` (`/v1/messages`).
 - 🔑 **Named API Key Management** — save, name, and select multiple keys across providers using `devbuddy auth key add <name> <key>`, `devbuddy auth key list`, `devbuddy auth key select <name>`, and `devbuddy auth key remove <name>`.
@@ -50,7 +75,7 @@ If your installation is stuck on v1.1.3 or an older version where auto-update no
    npm uninstall -g devbuddy
    ```
 
-2. **Re-install the latest v1.4.0 release from GitHub:**
+2. **Re-install the latest v1.5.0 release from GitHub:**
    ```bash
    npm install -g TheStrongestOfTomorrow/DevBuddy-CLI
    ```
@@ -62,7 +87,7 @@ If your installation is stuck on v1.1.3 or an older version where auto-update no
 
 ---
 
-## What's new in v1.2.5
+## What was new in v1.2.5
 
 - 🩺 **`devbuddy features` — review every feature in one command.** Walks through the whole CLI (core, storage, agent & phone, extras) and marks each feature **✓ configured** · **! not configured** (with the exact command to set it up) · **✗ broken** (configured but failing — file an issue!) · **– off** (optional/experimental). `devbuddy features --json` prints a machine-readable report you can attach to GitHub issues; `--live` also pings your active AI provider end-to-end (~8 tokens). Exits 1 when something is broken, so scripts can use it too.
 - 🎯 **`devbuddy features --category core|storage|agent|extras`** — review just one area of the CLI (great for CI); `--quiet` shows only the `!` / `✗` rows.
@@ -215,19 +240,45 @@ devbuddy agent run --phone "open WhatsApp and send a message to Mom"
 
 ## Providers
 
-| Provider | Free? | Default model |
-|----------|-------|---------------|
-| HuggingFace | ✅ | mistralai/Mistral-7B-Instruct-v0.3 |
-| OpenAI | ❌ | gpt-4o-mini |
-| Anthropic | ❌ | claude-3-5-sonnet-20241022 |
-| Groq | ✅ | llama-3.3-70b-versatile |
-| OpenRouter | ❌ | openai/gpt-4o-mini |
-| Ollama (local) | ✅ | llama3.2 |
-| Together | ✅ | meta-llama/Llama-3.3-70B-Instruct-Turbo-Free |
-| Mistral | ❌ | mistral-small-latest |
-| Cohere | ❌ | command-r-plus |
+| Provider | id | Free? | Default model |
+|----------|----|-------|---------------|
+| OpenCode Zen (v1.5.0) | `opencode_zen` | ❌ pay-as-you-go | deepseek-v4-flash |
+| OpenCode Go (v1.5.0) | `opencode_go` | ❌ $10/mo sub | deepseek-v4.1-flash |
+| HuggingFace | `huggingface` | ✅ | mistralai/Mistral-7B-Instruct-v0.3 |
+| OpenAI | `openai` | ❌ | gpt-4o-mini |
+| Anthropic | `anthropic` | ❌ | claude-3-5-sonnet-20241022 |
+| Google Gemini (v1.5.0) | `gemini` | ✅ free tier | gemini-2.5-flash |
+| DeepSeek (v1.5.0) | `deepseek` | ❌ (very cheap) | deepseek-flash |
+| xAI Grok (v1.5.0) | `xai` | ❌ | grok-3 |
+| Groq | `groq` | ✅ | llama-3.3-70b-versatile |
+| OpenRouter | `openrouter` | ❌ | openai/gpt-4o-mini |
+| Ollama (local) | `ollama` | ✅ | llama3.2 |
+| Together | `together` | ✅ | meta-llama/Llama-3.3-70B-Instruct-Turbo-Free |
+| Mistral | `mistral` | ❌ | mistral-small-latest |
+| Cohere | `cohere` | ❌ | command-r-plus |
+| Cerebras (v1.5.0) | `cerebras` | ✅ | llama-3.3-70b |
+| Perplexity (v1.5.0) | `perplexity` | ❌ | sonar |
+| GitHub Models (v1.5.0) | `github_models` | ✅ rate-limited | openai/gpt-4.1 |
 
-Switch any time: `devbuddy onboard --force` or `devbuddy auth set <key> --provider groq`.
+Switch any time: `devbuddy onboard --force`, `devbuddy auth switch <id>`, or `devbuddy auth set <key> --provider groq`. Env vars work too (`OPENCODE_API_KEY`, `DEEPSEEK_API_KEY`, `GEMINI_API_KEY`, `XAI_API_KEY`, `CEREBRAS_API_KEY`, `PERPLEXITY_API_KEY`, `GITHUB_TOKEN`, …) — no stored key needed.
+
+### OpenCode Zen / Go setup (v1.5.0)
+
+```bash
+# 1. Get a key at https://opencode.ai/console (Zen: add credits · Go: subscribe)
+devbuddy auth add opencode_zen oc_sk_your_key     # Zen gateway
+devbuddy auth switch opencode_zen
+devbuddy auth model                               # live catalog (rotates weekly)
+devbuddy auth model deepseek-v4-flash             # any listed model ID
+
+# Go uses the SAME key — one key, both services:
+devbuddy auth add opencode_go oc_sk_your_key
+devbuddy auth switch opencode_go
+```
+
+- **Zen** is pay-as-you-go: one key for GPT/Claude/Gemini/open models; the Console translates every text model through the OpenAI-compatible endpoint. Free-tier Zen models require the OpenCode client itself — from DevBuddy use paid models (or Go).
+- **Go** is a $10/mo subscription for open coding models with rolling usage limits. The IDs in the table use `/chat/completions`; MiniMax/Qwen IDs are Anthropic-dialect-only — add them as a custom provider: `devbuddy auth provider add go-ant --base-url https://opencode.ai/zen/go --type anthropic_messages`, then `devbuddy auth add go-ant oc_sk_your_key`.
+- Both send the `x-opencode-session` header (one stable ID per CLI session) that OpenCode uses for routing + prompt caching.
 
 ---
 
@@ -282,7 +333,7 @@ devbuddy chat rm <id>                  # delete
 - `/branch` — branch the chat at the current point
 - `/title <text>` — rename the chat
 - `/history` — message count + token estimate
-- `/cost` — rough token/cost estimate
+- `/cost` — token usage: measured session + lifetime totals (v1.5.0; estimates flagged)
 - `/context` — show which `DEVBUDDY.md` is being used
 - `/thinking` — toggle step-by-step reasoning
 - `/mode` — current mode, provider, model, and theme
@@ -324,6 +375,8 @@ Translate text.
 ### `devbuddy agent`
 Agentic harness — read, write, edit files; run shell commands. **Off by default.**
 
+**v1.5.0:** tools are called through the provider's **native function-calling API** (OpenAI `tools`, Anthropic `tool_use`) with real JSON schemas — faster and far more reliable than typed `TOOL:` blocks. Providers without native support (Cohere, legacy endpoints, gateways that reject `tools`) automatically use the plain-text protocol instead; the run header shows which mode is active. `DEVBUDDY_AGENT_MAX_STEPS` is honored (`--max-steps` > env > config > 20), and the summary reports measured token usage for the run.
+
 ```bash
 devbuddy agent toggle                  # enable
 devbuddy agent status                  # show config
@@ -359,7 +412,7 @@ Manage API keys across all providers.
 
 ```bash
 devbuddy auth                          # status
-devbuddy auth providers                # list all 9 providers
+devbuddy auth providers                # list all 17 providers
 devbuddy auth set <key>                # set key for active provider
 devbuddy auth set <key> --provider groq
 devbuddy auth add <provider> <key>     # add key without switching (v0.5+)
@@ -413,10 +466,14 @@ devbuddy config set agentEnabled true
 devbuddy config set agentYolo false    # (don't enable this casually)
 devbuddy config set autoUpdate silent
 devbuddy config set experimentalCommandGuard true  # run_shell always confirms, even with --yolo (v1.4.0)
+devbuddy config set autoCompactAt 30   # auto-compaction message threshold (v1.5.0)
+devbuddy config set autoCompact false  # disable auto-compaction (v1.5.0)
 devbuddy config export backup.json     # ⚠ contains API keys in plaintext
 devbuddy config import backup.json     # validated + merged over defaults (v1.4.0)
 devbuddy config reset
 ```
+
+**Key security (v1.5.0):** `config.json` is created `0600` (owner-only) and an existing world-readable file is tightened automatically on the next run — `devbuddy features` reports it as `config-perms`. Prefer env vars (`OPENAI_API_KEY`, `OPENCODE_API_KEY`, …) if you don't want keys on disk at all.
 
 **Themes (v1.4.0):** `dark` (default) keeps the cyan-on-dark look; `light` swaps in darker, saturated colors that stay readable on light terminals; `auto` detects your background from `COLORFGBG`. Inside the REPL, `/theme <name>` switches instantly and `/mode` shows the active palette.
 
@@ -606,7 +663,7 @@ devbuddy doctor --json           # machine-readable report (scripts / issues)
 ```
 
 ### `devbuddy features` (NEW in v1.2.5)
-Review **every feature** of the CLI in one command — core (node, config, onboarding, provider, API key, model, context), storage (chats, todos, history, MCP), agent & phone, and extras (updater, network, git, remote, act-as-mcp).
+Review **every feature** of the CLI in one command — core (node, config, onboarding, provider, API key, model, context), storage (config perms, chats, todos, history, MCP), agent & phone, and extras (updater, network, git, remote, act-as-mcp).
 
 ```bash
 devbuddy features                # full review
@@ -629,7 +686,18 @@ devbuddy history --stats         # top commands + commands/day
 devbuddy history --clear         # clear history
 ```
 
-Every command you run is recorded automatically — including meta commands like `history`, `features`, or `doctor` themselves. API keys are masked in the log: `auth set` / `auth add` keys show as `[masked]`, and any token matching `sk-`/`hf_`/`ghp_`/etc. shapes is masked too.
+Every command you run is recorded automatically — including meta commands like `history`, `features`, or `doctor` themselves (and the bare REPL, as `repl`, since v1.5.0). API keys are masked in the log: `auth set` / `auth add` / `auth key add` keys show as `[masked]`, and any token matching `sk-`/`hf_`/`ghp_`/`oc_sk_`/etc. shapes is masked too.
+
+### `devbuddy usage` (NEW in v1.5.0)
+Real token-usage report, straight from provider responses.
+
+```bash
+devbuddy usage            # totals + per-provider/model breakdown
+devbuddy usage --json     # machine-readable counters
+devbuddy usage --reset    # clear lifetime counters
+```
+
+Every `ask` / chat / agent / benchmark request records the API's own `usage` block — including streamed replies (`stream_options.include_usage`). When a server returns no usage, the request is estimated (chars/4) and **flagged as estimated** in the report. Counters live in `~/.devbuddy/usage.json` (numbers only — no prompts or replies). Inside the REPL, `/cost` shows the same data for the current session plus lifetime totals. No dollar figure is invented: token counts are exact, prices vary per provider.
 
 ---
 
@@ -764,7 +832,7 @@ DevBuddy takes inspiration from many open-source agentic harnesses, while stayin
 - ✅ Sub-agent pattern (agent-as-tool, v0.5+)
 
 **From Hermes:**
-- ✅ Provider abstraction (9 providers, one interface)
+- ✅ Provider abstraction (17 providers, one interface)
 - ✅ `grep_search` + `web_fetch` tools (v0.5.5+)
 
 **From Aider (v0.4+):**
@@ -798,7 +866,7 @@ DevBuddy takes inspiration from many open-source agentic harnesses, while stayin
 - ❌ Multi-modal (text only — phone screenshots are saved as files, not sent to the model)
 - ❌ Plugin system (yet)
 
-The core is ~9,500 lines across 41 files (all of `src/`), with 2 runtime deps (`chalk`, `commander`). Still smaller than OpenClaude, Hermes, Aider, Cline, Continue, or ClosePaw.
+The core is ~10,100 lines across 44 files (all of `src/`), with 2 runtime deps (`chalk`, `commander`). Still smaller than OpenClaude, Hermes, Aider, Cline, Continue, or ClosePaw.
 
 ---
 
@@ -857,7 +925,7 @@ git clone https://github.com/TheStrongestOfTomorrow/DevBuddy-CLI.git
 cd DevBuddy-CLI
 npm install
 node bin/devbuddy.js --help
-npm test                      # 29 offline smoke checks (mock provider, isolated HOME)
+npm test                      # 65 offline checks: 46 smoke + 19 unit (mock provider, isolated HOME)
 ```
 
 The test suite needs no API keys and no internet — it runs the real CLI against a local mock OpenAI-compatible provider. Add a check to `test/smoke.mjs` for every bug fix.
@@ -877,21 +945,24 @@ DevBuddy-CLI/
 ├── bin/
 │   └── devbuddy.js
 ├── scripts/
-│   ├── update-v1.4.0.sh          # tagged update script (dual-channel updater)
-│   ├── packages-v1.4.0.json      # package manifest (empty)
-│   └── ... (update-v0.5.0.sh, update-v1.0.0.sh, update-v1.3.0.sh, etc.)
+│   ├── update-v1.5.0.sh          # tagged update script (dual-channel updater)
+│   ├── packages-v1.5.0.json      # package manifest (empty)
+│   └── ... (update-v0.5.0.sh, update-v1.0.0.sh, update-v1.4.0.sh, etc.)
 ├── test/
-│   ├── smoke.mjs                 # offline end-to-end smoke suite (npm test)
-│   └── mock-provider.mjs         # local mock OpenAI-compatible provider
+│   ├── smoke.mjs                 # 46-check offline end-to-end suite (npm test)
+│   ├── unit.mjs                  # 19-check agent-internals unit suite (npm test)
+│   └── mock-provider.mjs         # local mock provider (echo + tool-calling routes)
 ├── src/
 │   ├── index.js                  # entrypoint + auto-update wiring + --phone flag
 │   ├── ui.js                     # live themes (dark/light/auto) + box renderer + spinner
-│   ├── store.js                  # config + todos persistence (v1.1 schema)
+│   ├── store.js                  # config (0600) + todos persistence
+│   ├── debug.js                  # DEVBUDDY_DEBUG trace for swallowed errors (v1.5.0)
 │   ├── prompt.js                 # DEVBUDDY.md loader
 │   ├── ai/
-│   │   └── providers.js          # 9-provider adapter + streaming (completeStream)
+│   │   ├── providers.js          # 17-provider adapter + streaming + native tool calling
+│   │   └── usage.js              # measured token-usage tracking (v1.5.0)
 │   ├── agent/
-│   │   ├── core.js               # planner loop + auto-rollback + parallel reads + phone/MCP registration
+│   │   ├── core.js               # native-tool planner loop + text fallback + auto-rollback
 │   │   ├── tools.js              # 13 built-in tools + allowlist + rollback tracking
 │   │   ├── phone-tools.js        # 11 ADB/Shizuku phone tools (v1.1.0)
 │   │   ├── mcp-bridge.js         # MCP → agent tool bridge
@@ -926,6 +997,7 @@ DevBuddy-CLI/
 │       ├── review.js             # AI code review (streaming)
 │       ├── doctor.js             # setup diagnostics (11 checks, --json)
 │       ├── features.js           # feature-by-feature review (v1.2.5)
+│       ├── usage.js              # token-usage report (v1.5.0)
 │       ├── history.js            # command history (recording + stats)
 │       ├── config.js             # settings management
 │       ├── explain.js
@@ -939,4 +1011,4 @@ DevBuddy-CLI/
 └── README.md
 ```
 
-**Stats:** 41 files (all of `src/`), ~9,500 lines of source, 2 runtime deps (`chalk`, `commander`), plus a 29-check offline test suite (`test/`).
+**Stats:** 44 files (all of `src/`), ~10,100 lines of source, 2 runtime deps (`chalk`, `commander`), plus a 65-check offline test suite (`test/`: 46 end-to-end + 19 unit).

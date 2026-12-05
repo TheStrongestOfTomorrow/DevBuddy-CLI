@@ -19,7 +19,8 @@ const KNOWN_KEYS = [
   ["experimentalRemoteAI", "true/false — enable experimental remote-AI (SSH/Claude). ⚠️"],
   ["experimentalActAsMcp", "true/false — enable experimental act-as-MCP server. ⚠️"],
   ["experimentalCommandGuard", "true/false — enable dry-run preview command execution. ⚠️"],
-  ["experimentalCustomEndpoints", "true/false — enable custom raw endpoint overrides. ⚠️"],
+  ["autoCompact",      "true/false — auto-compact long REPL conversations (default: true)."],
+  ["autoCompactAt",    "Message count that triggers auto-compaction (default: 30)."],
   ["onboardingComplete", "true/false — whether onboarding has been completed."],
 ];
 
@@ -147,7 +148,7 @@ export function register(program) {
       const BOOLEAN_KEYS = [
         "stream", "agentEnabled", "agentYolo",
         "experimentalRemoteAI", "experimentalActAsMcp",
-        "experimentalCommandGuard", "experimentalCustomEndpoints",
+        "experimentalCommandGuard", "autoCompact",
         "onboardingComplete",
       ];
       if (BOOLEAN_KEYS.includes(key) && value !== "true" && value !== "false") {
@@ -210,7 +211,8 @@ export function register(program) {
         experimentalRemoteAI: false,
         experimentalActAsMcp: false,
         experimentalCommandGuard: false,
-        experimentalCustomEndpoints: false,
+        autoCompact: true,
+        autoCompactAt: 30,
         createdAt: new Date().toISOString(),
       });
       ui.ok("config reset. run `devbuddy onboard` to set up again.");

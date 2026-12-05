@@ -7,8 +7,60 @@
 //  - anthropic / anthropic_messages: /v1/messages (Anthropic Messages API format)
 //  - cohere: /chat (Cohere API format)
 
+import { randomUUID } from "node:crypto";
 import * as ui from "../ui.js";
 import { loadConfig, getCustomProviders, getNamedKeys } from "../store.js";
+import { recordUsage, estimateTokens } from "./usage.js";
+import { debugLog } from "../debug.js";
+
+// --- Request plumbing (v1.5.0) ----------------------------------------------
+// All provider HTTP goes through _fetch(): bounded by a timeout so a hung
+// endpoint can't freeze the CLI forever (DEVBUDDY_REQUEST_TIMEOUT_MS, default
+// 120s; streams get DEVBUDDY_STREAM_TIMEOUT_MS, default 10 min).
+
+const REQUEST_TIMEOUT_MS = Math.max(1000, parseInt(process.env.DEVBUDDY_REQUEST_TIMEOUT_MS || "120000", 10) || 120000);
+const STREAM_TIMEOUT_MS = Math.max(1000, parseInt(process.env.DEVBUDDY_STREAM_TIMEOUT_MS || "600000", 10) || 600000);
+
+async function _fetch(url, init = {}, timeoutMs = REQUEST_TIMEOUT_MS) {
+  try {
+    return await fetch(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
+  } catch (e) {
+    if (e?.name === "TimeoutError" || e?.name === "AbortError") {
+      throw new Error(`Request timed out after ${Math.round(timeoutMs / 1000)}s (${url}). Raise DEVBUDDY_REQUEST_TIMEOUT_MS if your provider is slow.`);
+    }
+    throw e;
+  }
+}
+
+// One stable id per CLI process; OpenCode asks clients to send it as
+// x-opencode-session so it can optimise routing + prompt caching.
+let _sessionId = null;
+export function getSessionId() {
+  if (!_sessionId) _sessionId = randomUUID();
+  return _sessionId;
+}
+
+// Central auth/header builder for every provider dialect.
+function _authHeaders(provider, key, opts = {}) {
+  const headers = { "Content-Type": "application/json" };
+  if (key) {
+    if ((provider.type || "").startsWith("anthropic")) {
+      headers["x-api-key"] = key;
+      headers["anthropic-version"] = "2023-06-01";
+    } else {
+      headers["Authorization"] = `Bearer ${key}`;
+    }
+  }
+  const base = provider.baseUrl || "";
+  if (provider.id === "openrouter" || base.includes("openrouter.ai")) {
+    headers["HTTP-Referer"] = "https://github.com/TheStrongestOfTomorrow/DevBuddy-CLI";
+    headers["X-Title"] = "DevBuddy-CLI";
+  }
+  if (base.includes("opencode.ai")) {
+    headers["x-opencode-session"] = opts.sessionId || getSessionId();
+  }
+  return headers;
+}
 
 // --- Built-in Provider registry --------------------------------------------
 
@@ -155,6 +207,134 @@ export const BUILTIN_PROVIDERS = {
     models: ["command-r-plus", "command-r", "command-r-08-2024"],
     notes: "Strong on RAG. Free trial keys available.",
   },
+
+  // --- v1.5.0: OpenCode gateways + more providers --------------------------
+
+  opencode_zen: {
+    id: "opencode_zen",
+    name: "OpenCode Zen",
+    type: "openai_chat",
+    baseUrl: "https://opencode.ai/zen/v1",
+    defaultModel: "deepseek-v4-flash",
+    envVar: "OPENCODE_API_KEY",
+    free: false,
+    getKeyUrl: "https://opencode.ai/console",
+    signupUrl: "https://opencode.ai/auth",
+    models: [
+      "deepseek-v4-flash",
+      "deepseek-v4-pro",
+      "glm-5.1",
+      "kimi-k2.6",
+      "minimax-m2.7",
+      "grok-build-0.1",
+    ],
+    notes: "Pay-as-you-go gateway: one key for GPT/Claude/Gemini/open models. Console translates every text model through /chat/completions. Catalog rotates — run `devbuddy auth model` for the live list. Free-tier models require the OpenCode client itself; use paid models here.",
+  },
+  opencode_go: {
+    id: "opencode_go",
+    name: "OpenCode Go",
+    type: "openai_chat",
+    baseUrl: "https://opencode.ai/zen/go/v1",
+    defaultModel: "deepseek-v4.1-flash",
+    envVar: "OPENCODE_API_KEY",
+    free: false,
+    getKeyUrl: "https://opencode.ai/console",
+    signupUrl: "https://opencode.ai/go",
+    models: [
+      "deepseek-v4.1-flash",
+      "deepseek-v4-pro",
+      "kimi-k2.7-code",
+      "kimi-k2.6",
+      "glm-5.2",
+      "glm-5.1",
+      "mimo-v2.5",
+      "mimo-v2.5-pro",
+    ],
+    notes: "$10/mo subscription for open coding models (same OPENCODE_API_KEY as Zen). These IDs use /chat/completions. MiniMax/Qwen IDs are Anthropic-only — add them via `devbuddy auth provider add <id> --base-url https://opencode.ai/zen/go --type anthropic_messages`. Live list: `devbuddy auth model`.",
+  },
+  deepseek: {
+    id: "deepseek",
+    name: "DeepSeek",
+    type: "openai_chat",
+    baseUrl: "https://api.deepseek.com/v1",
+    defaultModel: "deepseek-flash",
+    envVar: "DEEPSEEK_API_KEY",
+    free: false,
+    getKeyUrl: "https://platform.deepseek.com/api_keys",
+    signupUrl: "https://platform.deepseek.com/",
+    models: ["deepseek-flash", "deepseek-v4-pro"],
+    notes: "Very cheap, strong at code. OpenAI-compatible. (Legacy deepseek-chat/deepseek-reasoner IDs were retired 2026-07 — use deepseek-flash.)",
+  },
+  gemini: {
+    id: "gemini",
+    name: "Google Gemini",
+    type: "openai_chat",
+    baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
+    defaultModel: "gemini-2.5-flash",
+    envVar: "GEMINI_API_KEY",
+    free: true,
+    getKeyUrl: "https://aistudio.google.com/apikey",
+    signupUrl: "https://aistudio.google.com/",
+    models: ["gemini-2.5-flash", "gemini-2.5-pro", "gemini-3.5-flash"],
+    notes: "Free tier via AI Studio. Uses Google's OpenAI-compatible endpoint. Any Gemini model ID works.",
+  },
+  xai: {
+    id: "xai",
+    name: "xAI Grok",
+    type: "openai_chat",
+    baseUrl: "https://api.x.ai/v1",
+    defaultModel: "grok-3",
+    envVar: "XAI_API_KEY",
+    free: false,
+    getKeyUrl: "https://console.x.ai/",
+    signupUrl: "https://x.ai/",
+    models: ["grok-3", "grok-3-mini", "grok-4"],
+    notes: "xAI's Grok models. OpenAI-compatible. Some free credits on signup.",
+  },
+  cerebras: {
+    id: "cerebras",
+    name: "Cerebras",
+    type: "openai_chat",
+    baseUrl: "https://api.cerebras.ai/v1",
+    defaultModel: "llama-3.3-70b",
+    envVar: "CEREBRAS_API_KEY",
+    free: true,
+    getKeyUrl: "https://cloud.cerebras.ai/platform/",
+    signupUrl: "https://cloud.cerebras.ai/",
+    models: ["llama-3.3-70b", "llama-4-scout-17b-16e-instruct", "qwen-3-32b"],
+    notes: "Ultra-fast wafer-scale inference, free tier. OpenAI-compatible.",
+  },
+  perplexity: {
+    id: "perplexity",
+    name: "Perplexity",
+    type: "openai_chat",
+    baseUrl: "https://api.perplexity.ai",
+    defaultModel: "sonar",
+    envVar: "PERPLEXITY_API_KEY",
+    free: false,
+    getKeyUrl: "https://www.perplexity.ai/settings/api",
+    signupUrl: "https://www.perplexity.ai/",
+    models: ["sonar", "sonar-pro", "sonar-reasoning", "sonar-deep-research"],
+    notes: "Search-augmented answers with citations. OpenAI-compatible. Pro subscribers get monthly API credit.",
+  },
+  github_models: {
+    id: "github_models",
+    name: "GitHub Models",
+    type: "openai_chat",
+    baseUrl: "https://models.github.ai/inference",
+    defaultModel: "openai/gpt-4.1",
+    envVar: "GITHUB_TOKEN",
+    free: true,
+    getKeyUrl: "https://github.com/settings/tokens",
+    signupUrl: "https://github.com/",
+    models: [
+      "openai/gpt-4.1",
+      "openai/gpt-4o",
+      "meta/llama-3.3-70b-instruct",
+      "mistral-ai/mistral-large-2411",
+    ],
+    notes: "Free with a GitHub account (rate-limited). Use a PAT with models:read scope. OpenAI-compatible.",
+  },
 };
 
 export function getAllProviders() {
@@ -262,18 +442,10 @@ export async function fetchProviderModels(providerId) {
   if (!p) throw new Error(`Provider '${providerId}' not found.`);
   // v1.4.0 fix: use the TARGET provider's key, not the active one.
   const key = getProviderKey(providerId);
-  const headers = { "Content-Type": "application/json" };
-  if (key) {
-    if (p.type.startsWith("anthropic")) {
-      headers["x-api-key"] = key;
-      headers["anthropic-version"] = "2023-06-01";
-    } else {
-      headers["Authorization"] = `Bearer ${key}`;
-    }
-  }
+  const headers = _authHeaders(p, key);
   const url = p.baseUrl.replace(/\/+$/, "") + "/models";
   try {
-    const res = await fetch(url, { headers, method: "GET" });
+    const res = await _fetch(url, { headers, method: "GET" }, 15000);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
     if (Array.isArray(data)) {
@@ -286,7 +458,9 @@ export async function fetchProviderModels(providerId) {
       return data.models.map((m) => m.id || m.name || String(m));
     }
   } catch (e) {
-    // Return standard list fallback
+    // Live catalog unavailable (offline, auth-walled, timeout) — fall back
+    // to the bundled list, but leave a trace for DEVBUDDY_DEBUG=1.
+    debugLog(`fetchProviderModels(${providerId}) failed, using bundled list`, e);
   }
   return p.models || [p.defaultModel];
 }
@@ -340,14 +514,7 @@ export async function complete(userPrompt, opts = {}) {
 async function _openaiChatComplete(provider, key, model, messages, opts) {
   const baseUrl = provider.baseUrl.replace(/\/+$/, "");
   const url = baseUrl.endsWith("/chat/completions") ? baseUrl : baseUrl + "/chat/completions";
-  const headers = {
-    "Content-Type": "application/json",
-    Authorization: `Bearer ${key}`,
-  };
-  if (provider.id === "openrouter") {
-    headers["HTTP-Referer"] = "https://github.com/TheStrongestOfTomorrow/DevBuddy-CLI";
-    headers["X-Title"] = "DevBuddy-CLI";
-  }
+  const headers = _authHeaders(provider, key, opts);
   const body = {
     model,
     messages,
@@ -358,17 +525,14 @@ async function _openaiChatComplete(provider, key, model, messages, opts) {
   if (opts.jsonMode) {
     body.response_format = { type: "json_object" };
   }
-  const res = await fetch(url, { method: "POST", headers, body: JSON.stringify(body) });
-  return _handleOpenAIResponse(res, provider, model);
+  const res = await _fetch(url, { method: "POST", headers, body: JSON.stringify(body) });
+  return _handleOpenAIResponse(res, provider, model, messages);
 }
 
 async function _openaiCompletionsComplete(provider, key, model, messages, opts) {
   const baseUrl = provider.baseUrl.replace(/\/+$/, "");
   const url = baseUrl.endsWith("/completions") ? baseUrl : baseUrl + "/completions";
-  const headers = {
-    "Content-Type": "application/json",
-    Authorization: `Bearer ${key}`,
-  };
+  const headers = _authHeaders(provider, key, opts);
 
   // Format prompt from messages
   let promptText = "";
@@ -384,7 +548,7 @@ async function _openaiCompletionsComplete(provider, key, model, messages, opts) 
     temperature: opts.temperature ?? 0.7,
   };
 
-  const res = await fetch(url, { method: "POST", headers, body: JSON.stringify(body) });
+  const res = await _fetch(url, { method: "POST", headers, body: JSON.stringify(body) });
   if (!res.ok) {
     let detail = await res.text().catch(() => "");
     throw new Error(`${provider.name} API error (HTTP ${res.status}): ${detail}`);
@@ -392,16 +556,18 @@ async function _openaiCompletionsComplete(provider, key, model, messages, opts) 
   const data = await res.json();
   const text = data?.choices?.[0]?.text || data?.choices?.[0]?.message?.content;
   if (!text || !text.trim()) throw new Error("Empty response from legacy completions endpoint.");
+  recordUsage({
+    provider: provider.id, model,
+    inputTokens: data?.usage?.prompt_tokens, outputTokens: data?.usage?.completion_tokens,
+    inputText: promptText, outputText: text,
+  });
   return text.trim();
 }
 
 async function _openaiResponsesComplete(provider, key, model, messages, opts) {
   const baseUrl = provider.baseUrl.replace(/\/+$/, "");
   const url = baseUrl.endsWith("/responses") ? baseUrl : baseUrl + "/responses";
-  const headers = {
-    "Content-Type": "application/json",
-    Authorization: `Bearer ${key}`,
-  };
+  const headers = _authHeaders(provider, key, opts);
 
   const body = {
     model,
@@ -410,7 +576,7 @@ async function _openaiResponsesComplete(provider, key, model, messages, opts) {
     temperature: opts.temperature ?? 0.7,
   };
 
-  const res = await fetch(url, { method: "POST", headers, body: JSON.stringify(body) });
+  const res = await _fetch(url, { method: "POST", headers, body: JSON.stringify(body) });
   if (!res.ok) {
     let detail = await res.text().catch(() => "");
     throw new Error(`${provider.name} API error (HTTP ${res.status}): ${detail}`);
@@ -418,10 +584,15 @@ async function _openaiResponsesComplete(provider, key, model, messages, opts) {
   const data = await res.json();
   const text = data?.output?.[0]?.content?.[0]?.text || data?.output_text || data?.choices?.[0]?.message?.content;
   if (!text || !text.trim()) throw new Error("Empty response from responses endpoint.");
+  recordUsage({
+    provider: provider.id, model,
+    inputTokens: data?.usage?.input_tokens, outputTokens: data?.usage?.output_tokens,
+    inputText: messages, outputText: text,
+  });
   return text.trim();
 }
 
-async function _handleOpenAIResponse(res, provider, model) {
+async function _checkOpenAIError(res, provider, model) {
   if (res.status === 429) {
     const retryAfter = res.headers.get("retry-after") || res.headers.get("Retry-After");
     const err = new Error(
@@ -455,9 +626,18 @@ async function _handleOpenAIResponse(res, provider, model) {
     }
     throw new Error(`${provider.name} API error (HTTP ${res.status}): ${detail}`);
   }
+}
+
+async function _handleOpenAIResponse(res, provider, model, messages) {
+  await _checkOpenAIError(res, provider, model);
   const data = await res.json();
   const text = data?.choices?.[0]?.message?.content;
   if (!text || !text.trim()) throw new Error("Empty response from model.");
+  recordUsage({
+    provider: provider.id, model,
+    inputTokens: data?.usage?.prompt_tokens, outputTokens: data?.usage?.completion_tokens,
+    inputText: messages, outputText: text,
+  });
   return text.trim();
 }
 
@@ -470,11 +650,7 @@ async function _anthropicComplete(provider, key, model, messages, opts) {
     if (m.role === "system") system = (system ? system + "\n\n" : "") + m.content;
     else filtered.push({ role: m.role, content: m.content });
   }
-  const headers = {
-    "Content-Type": "application/json",
-    "x-api-key": key,
-    "anthropic-version": "2023-06-01",
-  };
+  const headers = _authHeaders(provider, key, opts);
   const body = {
     model,
     messages: filtered,
@@ -482,7 +658,7 @@ async function _anthropicComplete(provider, key, model, messages, opts) {
     ...(system ? { system } : {}),
     ...(opts.temperature != null ? { temperature: opts.temperature } : {}),
   };
-  const res = await fetch(url, { method: "POST", headers, body: JSON.stringify(body) });
+  const res = await _fetch(url, { method: "POST", headers, body: JSON.stringify(body) });
   if (res.status === 429) {
     const err = new Error(`Anthropic rate limit hit (429). Try again later.`);
     err.code = "RATE_LIMITED";
@@ -502,25 +678,27 @@ async function _anthropicComplete(provider, key, model, messages, opts) {
     throw new Error(`Anthropic API error (HTTP ${res.status}): ${detail}`);
   }
   const data = await res.json();
-  const text = data?.content?.[0]?.text;
+  const text = (data?.content || []).filter((b) => b.type === "text").map((b) => b.text).join("") || data?.content?.[0]?.text;
   if (!text || !text.trim()) throw new Error("Empty response from Anthropic.");
+  recordUsage({
+    provider: provider.id, model,
+    inputTokens: data?.usage?.input_tokens, outputTokens: data?.usage?.output_tokens,
+    inputText: messages, outputText: text,
+  });
   return text.trim();
 }
 
 async function _cohereComplete(provider, key, model, messages, opts) {
   const baseUrl = provider.baseUrl.replace(/\/+$/, "");
   const url = baseUrl.endsWith("/chat") ? baseUrl : baseUrl + "/chat";
-  const headers = {
-    "Content-Type": "application/json",
-    Authorization: `Bearer ${key}`,
-  };
+  const headers = _authHeaders(provider, key, opts);
   const body = {
     model,
     messages,
     max_tokens: opts.maxTokens ?? 1024,
     temperature: opts.temperature ?? 0.7,
   };
-  const res = await fetch(url, { method: "POST", headers, body: JSON.stringify(body) });
+  const res = await _fetch(url, { method: "POST", headers, body: JSON.stringify(body) });
   if (res.status === 429) {
     const err = new Error(`Cohere rate limit hit (429). Try again later.`);
     err.code = "RATE_LIMITED";
@@ -542,6 +720,11 @@ async function _cohereComplete(provider, key, model, messages, opts) {
   const data = await res.json();
   const text = data?.message?.content?.[0]?.text || data?.text;
   if (!text || !text.trim()) throw new Error("Empty response from Cohere.");
+  recordUsage({
+    provider: provider.id, model,
+    inputTokens: data?.usage?.tokens?.input_tokens, outputTokens: data?.usage?.tokens?.output_tokens,
+    inputText: messages, outputText: text,
+  });
   return text.trim();
 }
 
@@ -558,6 +741,237 @@ export async function completeWithRetry(userPrompt, opts = {}, retries = 2) {
     }
   }
   throw lastErr;
+}
+
+// --- Native tool calling (v1.5.0) -------------------------------------------
+//
+// The agent loop speaks a dialect-NEUTRAL history format:
+//   { role: "system"|"user"|"assistant", content: string,
+//     toolCalls?: [{ id, name, args }] }        // assistant turn that called tools
+//   { role: "tool", toolCallId, name, content } // one tool result
+//
+// completeWithTools() translates that into OpenAI `tools`/`tool_calls` or
+// Anthropic `tools`/`tool_use` blocks, and translates the reply back into
+// { text, toolCalls, usage, native }. Providers without native tool support
+// (cohere, legacy completions/responses, or servers that reject `tools`)
+// return native:false so the agent falls back to the plain-text TOOL:
+// protocol.
+
+export function supportsNativeTools(provider) {
+  const t = provider?.type || "openai_chat";
+  return t === "openai" || t === "openai_chat" || t === "anthropic" || t === "anthropic_messages";
+}
+
+// Neutral history → OpenAI chat messages. Exported for unit tests.
+export function messagesToOpenAI(messages) {
+  return messages.map((m) => {
+    if (m.role === "tool") {
+      return { role: "tool", tool_call_id: m.toolCallId, content: m.content };
+    }
+    if (m.role === "assistant" && m.toolCalls?.length) {
+      return {
+        role: "assistant",
+        content: m.content || null,
+        tool_calls: m.toolCalls.map((tc) => ({
+          id: tc.id,
+          type: "function",
+          function: { name: tc.name, arguments: JSON.stringify(tc.args || {}) },
+        })),
+      };
+    }
+    return { role: m.role, content: m.content };
+  });
+}
+
+// Neutral history → Anthropic messages (+ extracted system prompt).
+// Consecutive tool results are merged into one user turn — the Messages
+// API wants alternating roles. Exported for unit tests.
+export function messagesToAnthropic(messages) {
+  let system = "";
+  const out = [];
+  for (const m of messages) {
+    if (m.role === "system") {
+      system = (system ? system + "\n\n" : "") + m.content;
+      continue;
+    }
+    if (m.role === "tool") {
+      const block = { type: "tool_result", tool_use_id: m.toolCallId, content: m.content };
+      const last = out[out.length - 1];
+      if (last && last.role === "user" && Array.isArray(last.content) && last.content[0]?.type === "tool_result") {
+        last.content.push(block);
+      } else {
+        out.push({ role: "user", content: [block] });
+      }
+      continue;
+    }
+    if (m.role === "assistant" && m.toolCalls?.length) {
+      const blocks = [];
+      if (m.content) blocks.push({ type: "text", text: m.content });
+      for (const tc of m.toolCalls) {
+        blocks.push({ type: "tool_use", id: tc.id, name: tc.name, input: tc.args || {} });
+      }
+      out.push({ role: "assistant", content: blocks });
+      continue;
+    }
+    out.push({ role: m.role, content: m.content });
+  }
+  return { system, messages: out };
+}
+
+// Flatten neutral history for providers without native tools: tool results
+// become plain user turns, assistant tool calls become readable text.
+function _flattenNeutral(messages) {
+  return messages.map((m) => {
+    if (m.role === "tool") {
+      return { role: "user", content: `Tool ${m.name} result:\n${m.content}\n\nContinue. Call the next tool, or call finish.` };
+    }
+    if (m.role === "assistant" && m.toolCalls?.length) {
+      const calls = m.toolCalls.map((tc) => `TOOL: ${tc.name}\n${JSON.stringify(tc.args || {})}\nEND_TOOL`).join("\n");
+      return { role: "assistant", content: (m.content ? m.content + "\n" : "") + calls };
+    }
+    return { role: m.role, content: m.content };
+  });
+}
+
+/**
+ * One agent-loop model turn with native tool calling where supported.
+ * @param {Array} messages neutral history (see above)
+ * @param {object} opts { tools: [{name, description, inputSchema}], provider, model,
+ *                        maxTokens, temperature, sessionId }
+ * @returns {Promise<{text: string, toolCalls: Array|null, usage: object|null, native: boolean}>}
+ */
+export async function completeWithTools(messages, opts = {}) {
+  const provider = opts.provider ? (getProvider(opts.provider) || getActiveProvider()) : getActiveProvider();
+  const key = opts.provider ? getProviderKey(opts.provider) : getActiveKey();
+  const model = opts.model || (opts.provider
+    ? (loadConfig().providers?.[opts.provider]?.model || provider.defaultModel)
+    : getActiveModel());
+
+  if (!key && provider.id !== "ollama") {
+    throw new Error(
+      `No API key configured for ${provider.name}.\n` +
+      `  Get one at: ${provider.getKeyUrl || "provider site"}\n` +
+      `  Then run: devbuddy onboard   (or)   devbuddy auth set <key>`
+    );
+  }
+
+  const schemas = opts.tools || [];
+  const type = provider.type || "openai_chat";
+
+  // No native support (or no schemas asked for) → plain completion; the
+  // agent will parse TOOL: blocks out of the text.
+  if (!supportsNativeTools(provider) || schemas.length === 0) {
+    const text = await complete(null, { ...opts, provider: provider.id, model, messages: _flattenNeutral(messages) });
+    return { text, toolCalls: null, usage: null, native: false };
+  }
+
+  if (type.startsWith("anthropic")) {
+    return _anthropicToolTurn(provider, key, model, messages, schemas, opts);
+  }
+  return _openaiToolTurn(provider, key, model, messages, schemas, opts);
+}
+
+async function _openaiToolTurn(provider, key, model, messages, schemas, opts) {
+  const baseUrl = provider.baseUrl.replace(/\/+$/, "");
+  const url = baseUrl.endsWith("/chat/completions") ? baseUrl : baseUrl + "/chat/completions";
+  const headers = _authHeaders(provider, key, opts);
+  const body = {
+    model,
+    messages: messagesToOpenAI(messages),
+    max_tokens: opts.maxTokens ?? 2048,
+    temperature: opts.temperature ?? 0.2,
+    stream: false,
+    tools: schemas.map((s) => ({
+      type: "function",
+      function: { name: s.name, description: s.description, parameters: s.inputSchema || { type: "object", properties: {} } },
+    })),
+    tool_choice: "auto",
+  };
+  const res = await _fetch(url, { method: "POST", headers, body: JSON.stringify(body) });
+
+  // Some OpenAI-compatible servers (older Ollama, small gateways) reject
+  // `tools` outright. Degrade to the text protocol instead of dying.
+  if (res.status === 400) {
+    const clone = res.clone();
+    let detail = "";
+    try { detail = await clone.text(); } catch (e) { debugLog("tool-turn 400 body unreadable", e); }
+    if (/tool/i.test(detail)) {
+      debugLog(`${provider.id} rejected native tools, falling back to text protocol`, detail.slice(0, 200));
+      const text = await complete(null, { ...opts, provider: provider.id, model, messages: _flattenNeutral(messages) });
+      return { text, toolCalls: null, usage: null, native: false };
+    }
+  }
+
+  await _checkOpenAIError(res, provider, model);
+  const data = await res.json();
+  const msg = data?.choices?.[0]?.message || {};
+  const text = msg.content || "";
+  const toolCalls = (msg.tool_calls || []).map((tc) => {
+    let args = {};
+    let parseError = null;
+    try {
+      args = tc.function?.arguments ? JSON.parse(tc.function.arguments) : {};
+    } catch (e) {
+      parseError = `Invalid JSON arguments for ${tc.function?.name}: ${e.message}`;
+    }
+    return { id: tc.id, name: tc.function?.name, args, parseError };
+  });
+  const usage = recordUsage({
+    provider: provider.id, model,
+    inputTokens: data?.usage?.prompt_tokens, outputTokens: data?.usage?.completion_tokens,
+    inputText: messages, outputText: text + JSON.stringify(msg.tool_calls || []),
+  });
+  return { text, toolCalls: toolCalls.length ? toolCalls : null, usage, native: true };
+}
+
+async function _anthropicToolTurn(provider, key, model, messages, schemas, opts) {
+  const baseUrl = provider.baseUrl.replace(/\/+$/, "");
+  const url = baseUrl.endsWith("/v1/messages") ? baseUrl : baseUrl + "/v1/messages";
+  const headers = _authHeaders(provider, key, opts);
+  const { system, messages: converted } = messagesToAnthropic(messages);
+  const body = {
+    model,
+    messages: converted,
+    max_tokens: opts.maxTokens ?? 2048,
+    ...(system ? { system } : {}),
+    ...(opts.temperature != null ? { temperature: opts.temperature } : {}),
+    tools: schemas.map((s) => ({
+      name: s.name,
+      description: s.description,
+      input_schema: s.inputSchema || { type: "object", properties: {} },
+    })),
+  };
+  const res = await _fetch(url, { method: "POST", headers, body: JSON.stringify(body) });
+  if (res.status === 429) {
+    const err = new Error(`${provider.name} rate limit hit (429). Try again later.`);
+    err.code = "RATE_LIMITED";
+    throw err;
+  }
+  if (res.status === 401 || res.status === 403) {
+    throw new Error(`${provider.name} rejected your API key (HTTP ${res.status}). Check at ${provider.getKeyUrl || "console"}.`);
+  }
+  if (!res.ok) {
+    let detail = "";
+    try {
+      const errBody = await res.json();
+      detail = errBody?.error?.message || JSON.stringify(errBody).slice(0, 200);
+    } catch {
+      detail = (await res.text().catch(() => "")) || "(no response body)";
+    }
+    throw new Error(`${provider.name} API error (HTTP ${res.status}): ${detail}`);
+  }
+  const data = await res.json();
+  const blocks = data?.content || [];
+  const text = blocks.filter((b) => b.type === "text").map((b) => b.text).join("");
+  const toolCalls = blocks.filter((b) => b.type === "tool_use").map((b) => ({
+    id: b.id, name: b.name, args: b.input || {}, parseError: null,
+  }));
+  const usage = recordUsage({
+    provider: provider.id, model,
+    inputTokens: data?.usage?.input_tokens, outputTokens: data?.usage?.output_tokens,
+    inputText: messages, outputText: text + JSON.stringify(toolCalls),
+  });
+  return { text, toolCalls: toolCalls.length ? toolCalls : null, usage, native: true };
 }
 
 export async function completeStream(userPrompt, opts = {}) {
@@ -597,23 +1011,30 @@ export async function completeStream(userPrompt, opts = {}) {
 
   const baseUrl = provider.baseUrl.replace(/\/+$/, "");
   const url = baseUrl.endsWith("/chat/completions") ? baseUrl : baseUrl + "/chat/completions";
-  const headers = {
-    "Content-Type": "application/json",
-    Authorization: `Bearer ${key}`,
-  };
-  if (provider.id === "openrouter") {
-    headers["HTTP-Referer"] = "https://github.com/TheStrongestOfTomorrow/DevBuddy-CLI";
-    headers["X-Title"] = "DevBuddy-CLI";
-  }
+  const headers = _authHeaders(provider, key, opts);
   const body = {
     model,
     messages,
     max_tokens: opts.maxTokens ?? 1024,
     temperature: opts.temperature ?? 0.7,
     stream: true,
+    // Ask for a final usage chunk so /cost reports measured tokens even
+    // for streamed replies. Servers that don't know the field may 400 —
+    // we retry once without it below.
+    stream_options: { include_usage: true },
   };
 
-  const res = await fetch(url, { method: "POST", headers, body: JSON.stringify(body) });
+  let res = await _fetch(url, { method: "POST", headers, body: JSON.stringify(body) }, STREAM_TIMEOUT_MS);
+  if (res.status === 400) {
+    // Peek at the error: if it complains about stream_options, drop it.
+    const clone = res.clone();
+    let detail = "";
+    try { detail = await clone.text(); } catch (e) { debugLog("stream 400 body unreadable", e); }
+    if (/stream_options/i.test(detail)) {
+      delete body.stream_options;
+      res = await _fetch(url, { method: "POST", headers, body: JSON.stringify(body) }, STREAM_TIMEOUT_MS);
+    }
+  }
 
   if (res.status === 429) {
     const retryAfter = res.headers.get("retry-after");
@@ -645,6 +1066,7 @@ export async function completeStream(userPrompt, opts = {}) {
   const decoder = new TextDecoder();
   let buf = "";
   let full = "";
+  let streamUsage = null;
 
   while (true) {
     const { done, value } = await reader.read();
@@ -664,9 +1086,21 @@ export async function completeStream(userPrompt, opts = {}) {
           full += delta;
           onToken(delta);
         }
-      } catch {}
+        // Final usage chunk (stream_options.include_usage) has empty
+        // choices and a populated usage object.
+        if (json.usage && Number.isFinite(json.usage.prompt_tokens)) {
+          streamUsage = json.usage;
+        }
+      } catch (e) {
+        debugLog("stream SSE line not JSON (ignored)", e);
+      }
     }
   }
+  recordUsage({
+    provider: provider.id, model,
+    inputTokens: streamUsage?.prompt_tokens, outputTokens: streamUsage?.completion_tokens,
+    inputText: messages, outputText: full,
+  });
   return full;
 }
 

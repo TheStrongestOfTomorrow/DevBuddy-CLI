@@ -12,7 +12,7 @@ export function register(program) {
     .command("run <task...>")
     .description("Run the agent on a task. Requires agent mode enabled.")
     .option("--yolo", "Skip all confirmations (DANGEROUS).")
-    .option("--max-steps <n>", "Max tool-call steps.", "20")
+    .option("--max-steps <n>", "Max tool-call steps (default: DEVBUDDY_AGENT_MAX_STEPS, else config agentMaxSteps, else 20).")
     .option("-m, --model <name>", "Override the active model for this run.")
     .option("--plan", "Planner mode: agent writes a plan first, then executes step by step.")
     .option("--allow <dir>", "Grant access to an additional directory. Repeatable.", (val, acc) => { (acc || []).push(val); return acc; }, [])
@@ -79,7 +79,9 @@ export function register(program) {
       try {
         await runAgent(task, {
           yolo: yoloFlag || cfg.agentYolo,
-          maxSteps: parseInt(opts.maxSteps, 10) || cfg.agentMaxSteps || 20,
+          // Precedence: --max-steps > DEVBUDDY_AGENT_MAX_STEPS > config > 20.
+          maxSteps: opts.maxSteps ? parseInt(opts.maxSteps, 10) : undefined,
+          cfgMaxSteps: cfg.agentMaxSteps,
           model: opts.model,
           plan: !!opts.plan,
           allow: allowList,

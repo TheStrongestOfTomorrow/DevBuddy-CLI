@@ -1,6 +1,6 @@
 // `devbuddy auth` — manage API keys and custom providers across all providers.
 
-import { PROVIDERS, PROVIDER_IDS, getActiveProvider, getActiveProviderId, getActiveKey, verifyActiveProvider, fetchProviderModels } from "../ai/providers.js";
+import { PROVIDERS, PROVIDER_IDS, getActiveProvider, getActiveProviderId, getActiveKey, getProviderKey, verifyActiveProvider, fetchProviderModels, getAllProviders } from "../ai/providers.js";
 import { loadConfig, setProviderKey, setActiveProvider, setProviderModel, saveConfig, addCustomProvider, removeCustomProvider, getCustomProviders, setNamedKey, getNamedKeys, removeNamedKey, selectNamedKey } from "../store.js";
 import * as ui from "../ui.js";
 
@@ -201,13 +201,18 @@ export function register(program) {
     .option("--model <name>", "Also change the model for this provider.")
     .action((provider, opts) => {
       if (!PROVIDERS[provider]) {
-        ui.error(`unknown provider '${provider}'. valid: ${PROVIDER_IDS.join(", ")}`);
+        ui.error(`unknown provider '${provider}'. valid: ${Object.keys(getAllProviders()).join(", ")}`);
         process.exit(1);
       }
       const cfg = loadConfig();
-      if (!cfg.providers?.[provider]?.apiKey && provider !== "ollama" && !cfg.activeKeyName) {
-        ui.error(`no key set for ${PROVIDERS[provider].name}.`);
+      // v1.5.0 fix: the old check accepted ANY active named key (even one
+      // bound to a different provider) and ignored env vars. Resolve the
+      // key the same way requests do.
+      if (provider !== "ollama" && !getProviderKey(provider)) {
+        ui.error(`no key available for ${PROVIDERS[provider].name}.`);
         ui.muted(`  add one with: devbuddy auth add ${provider} <key>`);
+        const envVar = PROVIDERS[provider].envVar;
+        if (envVar) ui.muted(`  or set the ${envVar} environment variable.`);
         process.exit(1);
       }
       setActiveProvider(provider);
@@ -309,6 +314,14 @@ export function register(program) {
       }
       delete cfg.providers[id].apiKey;
       if (Object.keys(cfg.providers[id]).length === 0) delete cfg.providers[id];
+      // v1.5.0 fix: clearing a provider used to leave a named key bound to
+      // it selected, silently authenticating requests the user thought
+      // were keyless. Unselect it.
+      const named = cfg.activeKeyName && cfg.namedKeys?.[cfg.activeKeyName];
+      if (named && named.provider === id) {
+        ui.muted(`  unselecting named key '${cfg.activeKeyName}' (bound to ${id}).`);
+        cfg.activeKeyName = null;
+      }
       saveConfig(cfg);
       ui.ok(`key cleared for ${id}.`);
     });

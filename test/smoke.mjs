@@ -18,10 +18,14 @@
 // fallback, DEVBUDDY_AGENT_MAX_STEPS, env-var key switch, named-key
 // scoping on switch/clear, `auth key add` masking, /model persistence,
 // auto-compaction, custom providers in /provider, config-perms feature row.
+//
+// v1.5.2 addition: install.sh end-to-end (local clone + isolated npm
+// prefix, warm npm cache) — copy-not-symlink install, temp cleanup
+// without CWD crashes, and a Termux wrapper that forwards arguments.
 
 import { spawnSync, spawn } from "node:child_process";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, readdirSync, statSync, chmodSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, readdirSync, statSync, chmodSync, lstatSync } from "node:fs";
+import { tmpdir, homedir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import assert from "node:assert";
@@ -36,6 +40,10 @@ const HOME = mkdtempSync(join(tmpdir(), "devbuddy-smoke-home-"));
 const PROJECT = mkdtempSync(join(tmpdir(), "devbuddy-smoke-proj-"));
 const APP = join(HOME, ".devbuddy");
 mkdirSync(APP, { recursive: true });
+
+// The install.sh test reuses the REAL user's npm cache (warmed by
+// `npm install` / CI's `npm ci`) so the global install works offline.
+const REAL_HOME = homedir();
 
 // Unit-test imports must see the isolated HOME too (ui.js resolves it at
 // module load), so set it before any dynamic import of src/.
@@ -551,6 +559,69 @@ test("features reports config-perms in storage category", () => {
   const perms = report.features.find((f) => f.id === "config-perms");
   assert.ok(perms, "config-perms row expected");
   assert.equal(perms.status, "ok", "config should be 0600 after earlier tests");
+});
+
+// --- installer (Termux regression, v1.5.2) ----------------------------------------------------
+// Runs scripts/install.sh against a LOCAL clone (DEVBUDDY_REPO_URL=repo root)
+// and an isolated npm prefix, with PREFIX set so the Termux wrapper branch
+// executes. Regression covers the three shipped bugs: dangling symlink after
+// temp cleanup (`npm install -g .` links the folder), npm called from a
+// deleted CWD (uv_cwd ENOENT), and the wrapper's "$@" expanded at install
+// time (every `devbuddy <cmd>` became the bare REPL → onboarding error).
+
+test("install.sh: copy install + working wrapper survive temp cleanup (Termux)", () => {
+  if (process.platform === "win32") return; // bash installer, POSIX paths
+  const IHOME = mkdtempSync(join(tmpdir(), "devbuddy-install-home-"));
+  const IPREFIX = mkdtempSync(join(tmpdir(), "devbuddy-install-prefix-"));
+  // `npm test` injects lowercase npm_config_* vars into the child env; they
+  // collide with our NPM_CONFIG_* overrides non-deterministically (npm may
+  // pick the inherited prefix and install elsewhere). Strip them all.
+  const baseEnv = Object.fromEntries(
+    Object.entries(process.env).filter(([k]) => !/^npm_config_/i.test(k))
+  );
+  const env = {
+    ...baseEnv,
+    HOME: IHOME,
+    USERPROFILE: IHOME,
+    PREFIX: IPREFIX, // exercise the Termux wrapper branch
+    NPM_CONFIG_PREFIX: IPREFIX,
+    NPM_CONFIG_CACHE: join(REAL_HOME, ".npm"), // warm cache → offline
+    NPM_CONFIG_PREFER_OFFLINE: "true",
+    NPM_CONFIG_AUDIT: "false",
+    NPM_CONFIG_FUND: "false",
+    PATH: `${IPREFIX}/bin:${process.env.PATH}`,
+    DEVBUDDY_REPO_URL: ROOT, // local clone — no network
+    NO_COLOR: "1",
+  };
+  const r = spawnSync("bash", [join(ROOT, "scripts", "install.sh")], {
+    env, cwd: PROJECT, encoding: "utf8", timeout: 120_000,
+  });
+  const out = (r.stdout || "") + (r.stderr || "");
+  try {
+    assert.equal(r.status, 0, out);
+    assert.ok(!/uv_cwd|ENOENT/.test(out), "installer must not call npm from a deleted CWD");
+    assert.ok(out.includes("installed successfully"), out);
+    const vMatch = out.match(/Version: v?(\d+\.\d+\.\d+)/);
+    assert.ok(vMatch, `real version expected (no hardcoded fallback): ${out}`);
+
+    // The global package must be a real COPY, not a symlink into the
+    // deleted temp clone (the original "command not found" bug).
+    const pkgDir = join(IPREFIX, "lib", "node_modules", "@thestrongestoftomorrow", "devbuddy");
+    assert.ok(existsSync(pkgDir), "global package must survive temp cleanup");
+    assert.ok(!lstatSync(pkgDir).isSymbolicLink(), "global install must copy, not symlink the clone");
+
+    // The wrapper must forward arguments: --version must print a version,
+    // not launch the bare REPL and hit the onboarding gate.
+    const bin = join(IPREFIX, "bin", "devbuddy");
+    assert.ok(existsSync(bin), "devbuddy bin must exist (not dangling)");
+    assert.ok(readFileSync(bin, "utf8").includes('"$@"'), "wrapper must forward \"$@\" literally");
+    const vr = spawnSync(bin, ["--version"], { env, encoding: "utf8", timeout: 30_000 });
+    assert.equal(vr.status, 0, vr.stderr || vr.stdout);
+    assert.equal(vr.stdout.trim(), vMatch[1], "installed bin must report the installed version");
+  } finally {
+    rmSync(IHOME, { recursive: true, force: true });
+    rmSync(IPREFIX, { recursive: true, force: true });
+  }
 });
 
 // --- unit checks (import src with isolated HOME) ----------------------------------------------

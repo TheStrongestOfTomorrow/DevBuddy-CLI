@@ -38,6 +38,8 @@ export function register(program) {
     .option("--grep <pattern>", "Filter by regex pattern.")
     .option("--clear", "Clear the history file.")
     .option("--stats", "Show usage stats (top commands, commands/day).")
+    .option("--json", "Machine-readable JSON output (for scripts).")
+    .option("--export <file>", "Export full history as JSON array to file.")
     .action((opts) => {
       if (opts.stats) {
         renderStats();
@@ -71,6 +73,19 @@ export function register(program) {
         for (const line of lines) {
           try { entries.push(JSON.parse(line)); }
           catch {}
+        }
+
+                // --json: emit raw entries as JSON
+        if (opts.json) {
+          ui.printJson(entries);
+          return;
+        }
+        if (opts.export) {
+          try {
+            writeFileSync(opts.export, JSON.stringify(entries, null, 2));
+            ui.ok(`exported ${entries.length} entries to ${opts.export}`);
+          } catch (e) { ui.error(e.message); }
+          return;
         }
 
         let filtered = entries;

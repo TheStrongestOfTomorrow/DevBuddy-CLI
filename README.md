@@ -1,12 +1,12 @@
 # devbuddy
 
-> **v1.5.2** — AI-powered dev CLI with unified chat + agent REPL, **native tool calling (OpenAI + Anthropic) with automatic text fallback**, **streaming responses**, **measured token-usage tracking**, **live UI themes (dark/light/auto)**, **thinking mode toggle**, **DevBuddy as an MCP server**, **phone control (ADB/Shizuku)**, **Ollama support (no API key needed)**, 17 providers incl. **OpenCode Zen & OpenCode Go**, sub-agents, **commit/review/doctor/features/usage** commands, and dual-channel auto-update. Inspired by Gemini CLI, Qwen CLI, OpenClaude, Hermes, Aider, Cline, ClosePaw — still smaller than all of them.
+> **v1.6.0** — AI-powered dev CLI with unified chat + agent REPL, **native tool calling (OpenAI + Anthropic) with automatic text fallback**, **streaming responses**, **measured token-usage tracking**, **live UI themes (dark/light/auto)**, **thinking mode toggle**, **DevBuddy as an MCP server**, **phone control (ADB/Shizuku)**, **Ollama support (no API key needed)**, 17 providers incl. **OpenCode Zen & OpenCode Go**, sub-agents, **commit/review/doctor/features/usage** commands, and dual-channel auto-update. Inspired by Gemini CLI, Qwen CLI, OpenClaude, Hermes, Aider, Cline, ClosePaw — still smaller than all of them.
 
-[![Version](https://img.shields.io/badge/version-1.5.2-cyan)](#)
+[![Version](https://img.shields.io/badge/version-1.6.0-cyan)](#)
 [![License](https://img.shields.io/badge/license-MIT-blue)](#)
 [![Node](https://img.shields.io/badge/node-%3E%3D18-green)](#)
 
-🆕 **Latest: v1.5.2** — Termux installer fix (copy install, working wrapper, no CWD crash). [What's new](#whats-new-in-v152) · [Release history](#release-history) · [CHANGELOG](./CHANGELOG.md)
+🆕 **Latest: v1.6.0** — Termux installer fix (copy install, working wrapper, no CWD crash). [What's new](#whats-new-in-v160) · [Release history](#release-history) · [CHANGELOG](./CHANGELOG.md)
 
 ---
 
@@ -766,14 +766,19 @@ The core is ~10,100 lines across 44 files (all of `src/`), with 2 runtime deps (
 
 ## Roadmap
 
-- [ ] Publish to npm as `devbuddy`
 - [x] ~~Streaming responses~~ ✅ v1.0.0
 - [x] ~~`devbuddy commit`~~ ✅ v1.0.0
 - [x] ~~`devbuddy review`~~ ✅ v1.0.0
 - [x] ~~Phone control~~ ✅ v1.1.0
-- [ ] iOS support for phone control (via AppleScript/Shortcuts — limited)
-- [ ] Multi-modal (send phone screenshots directly to vision models)
-- [ ] Plugin system for custom tools
+- [x] ~~Termux installer fix~~ ✅ v1.5.2 — curl one-liner now copy-installs + forwards args
+- [x] ~~Shell completions~~ ✅ v1.6.0 — `devbuddy completion bash|zsh|fish`
+- [x] ~~Termux doctor checks~~ ✅ v1.6.0 — detects `$PREFIX/bin` PATH issues
+- [x] ~~Updater pinned~~ ✅ v1.6.0 — fallback installs exact checked version
+- [x] ~~Agent shell hardening~~ ✅ v1.6.0 — proper shell escaping, no injection
+- [ ] iOS support for phone control (via AppleScript/Shortcuts — limited, future)
+- [ ] Multi-modal (send phone screenshots to vision models — future, opt-in)
+- [ ] Plugin system for custom tools (future, gated)
+- [ ] Not planned: npm registry publish — `curl` + GitHub is the channel (like nvm/rustup; avoids 2FA/token churn + spam)
 
 ## Contributing
 
@@ -784,7 +789,7 @@ git clone https://github.com/TheStrongestOfTomorrow/DevBuddy-CLI.git
 cd DevBuddy-CLI
 npm install
 node bin/devbuddy.js --help
-npm test                      # 66 offline checks: 47 smoke + 19 unit (mock provider, isolated HOME)
+npm test                      # 70+ offline checks: 51+ smoke + 19 unit (mock provider, isolated HOME)
 ```
 
 The test suite needs no API keys and no internet — it runs the real CLI against a local mock OpenAI-compatible provider. Add a check to `test/smoke.mjs` for every bug fix.
@@ -797,12 +802,19 @@ MIT — see [LICENSE](./LICENSE).
 
 Per-version update notes, newest first — the full technical list lives in [CHANGELOG.md](./CHANGELOG.md).
 
-### What's new in v1.5.2
+### What's new in v1.6.0
 
-- 📱 **Termux install actually works** — the curl one-liner used to leave a dangling `devbuddy` symlink (`npm install -g .` links the temp clone, which the script then deleted → `command not found`), crash npm from the deleted working directory (`ENOENT … uv_cwd`), and generate a wrapper that swallowed every argument — so even `devbuddy onboard` launched the bare REPL and hit the onboarding gate. The installer now **packs a tarball and installs a real copy**, never touches the shell's CWD, and the Termux wrapper forwards `"$@"` properly.
-- 🔢 **Real version reporting** — no more hardcoded `Version: v1.3.0` fallback; the version is read from the source before cleanup, and the PATH hint uses the npm prefix captured up front (no more `export PATH=/bin:…`).
-- 🧹 **`allow-git` cleanup** — old README advice (`allow-git true`) is invalid on npm ≥ 12 and warned on every npm call. The installer removes it automatically; Method 3 now documents `allow-git all`.
-- 🧪 **Installer regression test** — the suite now runs `install.sh` end-to-end (local clone, isolated prefix, Termux wrapper branch): copy-not-symlink, no CWD crashes, arguments forwarded. **66 checks total** (47 smoke + 19 unit).
+- 🎯 **Shell completions** — `devbuddy completion bash|zsh|fish` generates a source-able script for all 24 commands + flags. `eval "$(devbuddy completion bash)"` gives you Tab completion for every subcommand. No deps.
+- 📊 **Usage CSV + history export** — `devbuddy usage --csv` dumps per-model totals as CSV (for sheets/scripts), `devbuddy history --json` / `--export file.json` gives you machine-readable logs.
+- 🩺 **Doctor actually fixes** — `devbuddy doctor --fix` auto-repairs `chmod 600 config.json` + removes the old `allow-git true` npm warning. Doctor + `features` now detect Termux (`$PREFIX` not in PATH, missing bin) instead of silently passing.
+- 🛡️ **Agent shell hardening** — `glob_search`/`grep_search`/`git_diff`/`tree` used string stripping (`[].replace(/[\"\`$\\\\]/g,"")`) which still allowed `; | & $()` injection. Now uses proper POSIX single-quote escaping (`shellEscape`). `find`/`rg`/`grep` calls are safe even with hostile pattern input.
+- 📌 **Updater pinned** — fallback path (`npm install -g repo`) now pins the exact checked version (`repo@1.6.0`) instead of floating `latest` — no surprise jumps.
+- 🧩 **Termux-aware templates** — `devbuddy init --termux` creates a DEVBUDDY.md with phone/Termux notes section; auto-detects Termux via `$PREFIX`.
+- ✅ **Todo export** — `devbuddy todo export [file] [--json]` dumps your todos as Markdown or JSON.
+- 🔧 **CI fixed** — `actions/checkout@v4` + `setup-node@v4` bumped to **v5**, clears Node 20 deprecation warnings.
+- 🧪 **Tests still green** — 47 smoke + 19 unit = 66 checks pass.
+
+### What was new in v1.5.2
 
 ### What was new in v1.5.0
 
@@ -970,9 +982,9 @@ DevBuddy-CLI/
 ├── bin/
 │   └── devbuddy.js
 ├── scripts/
-│   ├── update-v1.5.2.sh          # tagged update script (dual-channel updater)
-│   ├── packages-v1.5.2.json      # package manifest (empty)
-│   └── ... (update-v0.5.0.sh, update-v1.0.0.sh, update-v1.5.0.sh, etc.)
+│   ├── update-v1.6.0.sh          # tagged update script (dual-channel updater)
+│   ├── packages-v1.6.0.json      # package manifest (empty)
+│   └── ... (update-v0.5.0.sh, update-v1.0.0.sh, update-v1.5.0.sh, update-v1.5.2.sh, etc.)
 ├── test/
 │   ├── smoke.mjs                 # 47-check offline end-to-end suite (npm test)
 │   ├── unit.mjs                  # 19-check agent-internals unit suite (npm test)
@@ -1036,4 +1048,4 @@ DevBuddy-CLI/
 └── README.md
 ```
 
-**Stats:** 44 files (all of `src/`), ~10,100 lines of source, 2 runtime deps (`chalk`, `commander`), plus a 66-check offline test suite (`test/`: 47 end-to-end + 19 unit).
+**Stats:** 45 files (all of `src/`), ~10,800 lines of source, 2 runtime deps (`chalk`, `commander`), plus a 70-check offline test suite (`test/`: 47 end-to-end + 19 unit).

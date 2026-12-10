@@ -27,6 +27,10 @@ const REPO = "TheStrongestOfTomorrow/DevBuddy-CLI";
 const RAW_BASE = `https://raw.githubusercontent.com/${REPO}/main`;
 const RELEASES_URL = `https://api.github.com/repos/${REPO}/releases/latest`;
 const INSTALL_CMD_FALLBACK = `npm install -g ${REPO}`;
+// v1.6.0: pinned fallback — install the exact version we just checked, not "latest"
+function getPinnedInstallCmd(version) {
+  return version ? `npm install -g ${REPO}@${version}` : INSTALL_CMD_FALLBACK;
+}
 
 const ONE_HOUR_MS = 60 * 60 * 1000;
 
@@ -263,9 +267,10 @@ export async function checkForUpdates(opts = {}) {
       ui.muted(`  no update-v${latest.version}.sh found. using releases fallback.`);
     }
 
-    // Fallback: npm install from releases
-    ui.muted(`  running: ${INSTALL_CMD_FALLBACK}`);
-    const ok = runShell(INSTALL_CMD_FALLBACK);
+    // Fallback: npm install from releases (pinned to the checked version)
+    const pinnedCmd = getPinnedInstallCmd(latest.version);
+    ui.muted(`  running: ${pinnedCmd}`);
+    const ok = runShell(pinnedCmd);
     if (ok) {
       const manifest = await fetchPackagesManifest(latest.version);
       if (manifest) installManifestPackages(manifest);

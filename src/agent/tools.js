@@ -53,6 +53,13 @@ function enforcePath(p) {
   return isAbsolute(p) ? p : resolve(process.cwd(), p);
 }
 
+// v1.6.0: proper shell escaping — single-quote wrap, escape embedded '.
+// Old code did .replace(/["`$\\]/g,"") which still allowed injection via
+// ; | & $() etc. Single-quote escaping is the POSIX-safe approach.
+function shellEscape(s) {
+  return `'${String(s).replace(/'/g, `'\\''`)}'`;
+}
+
 // --- Rollback tracking ---------------------------------------------------
 
 function recordBackup(kind, fullPath, originalContent) {
@@ -181,7 +188,9 @@ export const TOOLS = {
     parallelSafe: true,
     run: async ({ pattern }) => {
       try {
-        const cmd = `find ${_allowedRoots.map((r) => `"${r}"`).join(" ")} -type f -path "*${pattern.replace(/["]/g, "")}*" 2>/dev/null | head -50`;
+        const roots = _allowedRoots.map((r) => shellEscape(r)).join(" ");
+        const pat = shellEscape(`*${pattern}*`);
+        const cmd = `find ${roots} -type f -path ${pat} 2>/dev/null | head -50`;
         const out = execSync(cmd, { encoding: "utf8", timeout: 10_000, maxBuffer: 200_000 });
         return out.trim() || "(no matches)";
       } catch (e) {
@@ -206,15 +215,15 @@ export const TOOLS = {
       const full = enforcePath(path);
       try {
         // Use ripgrep if available, else grep -r
-        let cmd = `rg --no-heading -n "${pattern.replace(/["`$\\]/g, "")}" "${full}"`;
-        if (glob) cmd += ` -g "${glob}"`;
+        let cmd = `rg --no-heading -n ${shellEscape(pattern)} ${shellEscape(full)}`;
+        if (glob) cmd += ` -g ${shellEscape(glob)}`;
         cmd += ` 2>/dev/null | head -50`;
         let out;
         try {
           out = execSync(cmd, { encoding: "utf8", timeout: 10_000, maxBuffer: 200_000 });
         } catch {
           // Fallback to grep
-          cmd = `grep -rn --include=${glob || "*"} "${pattern.replace(/["`$\\]/g, "")}" "${full}" 2>/dev/null | head -50`;
+          cmd = `grep -rn --include=${shellEscape(glob || "*")} ${shellEscape(pattern)} ${shellEscape(full)} 2>/dev/null | head -50`;
           out = execSync(cmd, { encoding: "utf8", timeout: 10_000, maxBuffer: 200_000 });
         }
         return out.trim() || "(no matches)";
@@ -293,7 +302,7 @@ export const TOOLS = {
       try {
         let cmd = "git diff";
         if (staged) cmd += " --cached";
-        if (path) cmd += ` -- "${path.replace(/["`$\\]/g, "")}"`;
+        if (path) cmd += ` -- ${shellEscape(path)}`;
         const out = execSync(cmd, {
           cwd: process.cwd(),
           encoding: "utf8",
@@ -327,7 +336,7 @@ export const TOOLS = {
       try {
         // Try `tree` command first, fallback to find
         try {
-          const out = execSync(`tree -L ${d} "${full}" 2>/dev/null`, {
+          const out = execSync(`tree -L ${d} ${shellEscape(full)} 2>/dev/null`, {
             encoding: "utf8",
             timeout: 10_000,
             maxBuffer: 200_000,
@@ -335,7 +344,7 @@ export const TOOLS = {
           return out || "(empty)";
         } catch {
           // Fallback: build a simple tree with find
-          const out = execSync(`find "${full}" -maxdepth ${d} -not -path '*/node_modules/*' -not -path '*/.git/*' 2>/dev/null | head -100`, {
+          const out = execSync(`find ${shellEscape(full)} -maxdepth ${d} -not -path '*/node_modules/*' -not -path '*/.git/*' 2>/dev/null | head -100`, {
             encoding: "utf8",
             timeout: 10_000,
             maxBuffer: 200_000,

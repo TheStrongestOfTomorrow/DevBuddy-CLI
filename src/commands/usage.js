@@ -10,6 +10,7 @@ export function register(program) {
     .command("usage")
     .description("Show token usage per provider/model (measured from API responses).")
     .option("--json", "Output raw JSON.")
+    .option("--csv", "Output CSV (provider,model,requests,input,output,estimated)")
     .option("--reset", "Clear the lifetime usage counters.")
     .action((opts) => {
       if (opts.reset) {
@@ -22,6 +23,15 @@ export function register(program) {
 
       if (opts.json) {
         ui.printJson(agg);
+        return;
+      }
+
+      if (opts.csv) {
+        console.log("provider,model,requests,input_tokens,output_tokens,estimated_requests");
+        for (const r of Object.values(agg.byModel)) {
+          console.log(`${r.provider},${r.model},${r.requests},${r.inputTokens},${r.outputTokens},${r.estimatedRequests||0}`);
+        }
+        console.log(`total,,${agg.total.requests},${agg.total.inputTokens},${agg.total.outputTokens},${agg.total.estimatedRequests||0}`);
         return;
       }
 

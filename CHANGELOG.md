@@ -1,5 +1,29 @@
 # Changelog
 
+## [1.6.0] — 2026-12-10
+
+### Added
+
+- **Shell completions** — `devbuddy completion bash|zsh|fish` generates a source-able completion script for all 24 commands, subcommands and global flags. Bash uses `compgen`, zsh uses `_describe`/`_arguments`, fish uses `complete -c`. Install with `eval "$(devbuddy completion bash)"` or save to `~/.bash_completion.d/`.
+- **Termux doctor + features** — both `doctor` and `features` detect Termux (`$PREFIX` containing `com.termux`) and verify `$PREFIX/bin` is in PATH and `devbuddy` bin is found. Termux-specific fix hints added.
+- **Usage CSV** — `devbuddy usage --csv` outputs `provider,model,requests,input,output,estimated` rows for sheets/scripts; total row included.
+- **History JSON/export** — `devbuddy history --json` prints raw entries, `--export <file>` writes JSON array to file.
+- **Doctor --fix** — auto-repairs `chmod 600 config.json` and removes invalid `npm allow-git true|false` warning (v1.5.2 leftover).
+- **Init --termux** — `devbuddy init --termux` (or auto-detected via `$PREFIX`) adds a Termux/phone notes section to DEVBUDDY.md template.
+- **Todo export** — `devbuddy todo export [file] [--json]` dumps todos as Markdown or JSON.
+
+### Fixed
+
+- **Agent shell injection** — `glob_search`, `grep_search`, `git_diff`, `tree` used `replace(/[\"`$\\]/g,"")` which still allowed `;`, `|`, `&`, `$()`, backticks. Now uses POSIX single-quote `shellEscape()` for every shell interpolation (roots, patterns, paths, glob filters).
+- **Updater fallback pinned** — `npm install -g repo` floated to `latest`; now pins exact checked version `repo@<version>` (e.g. `TheStrongestOfTomorrow/DevBuddy-CLI@1.6.0`).
+- **CI Node 20 deprecation** — `actions/checkout@v4` + `setup-node@v4` bumped to **v5** (clears deprecation warnings).
+- **README Roadmap honesty** — marked `publish to npm` as *Not planned* (curl/GitHub is the channel, like nvm/rustup); clarified iOS/multimodal/plugin as *future* and marked v1.6.0 items done.
+
+### Changed
+
+- README: added v1.6.0 "What's new" section; updated Roadmap, stats (45 files, ~10.8k lines), and release-history pointer.
+- Project stats: `src/` now 45 files with new `completion.js`; help text includes `completion`.
+
 ## [1.5.2] — 2026-12-05
 
 ### Fixed

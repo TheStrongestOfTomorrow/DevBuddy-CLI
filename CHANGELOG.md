@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.6.1] — 2026-12-10
+
+### Fixed
+
+- **Update path broken on Termux (npm 12 EALLOWGIT)** — `update-v1.6.0.sh` used `npm install -g repo@1.6.0` which npm parses as a **file path** (`repo@1.6.0/package.json` → ENOENT). Fallback `npm install -g repo` then failed with `EALLOWGIT: Fetching packages of type \"git\" have been disabled` on npm 12+ where `allow-git` defaults to blocking. Fixed to `npm install -g github:repo#v1.6.0` + tarball fallback, and both `scripts/install.sh` and `src/updater/updater.js` now auto-set `npm config set allow-git all` (retrying once on EALLOWGIT). Existing `update-v1.6.0.sh` on `main` was also patched so current 1.5.2 → 1.6.0 updates heal without needing 1.6.1.
+
 ## [1.6.0] — 2026-12-10
 
 ### Added

@@ -43,14 +43,19 @@ echo "Installing DevBuddy CLI..."
 
 # Older README advice said `npm config set allow-git true`; npm >= 12
 # rejects the boolean (wants all|none|root) and warns on EVERY npm call.
-# Remove the invalid value — the default already allows git installs.
+# Clean the bad value and ensure git installs are allowed — update fallbacks
+# use `github:user/repo#vX.Y.Z` which requires allow-git all.
 ALLOW_GIT="$(npm config get allow-git 2>/dev/null || true)"
 case "$ALLOW_GIT" in
   true|false)
     npm config delete allow-git >/dev/null 2>&1 || true
-    echo "Note: removed invalid 'allow-git=$ALLOW_GIT' from your npm config (npm >= 12 wants all|none|root; the default is fine)."
+    echo "Note: removed invalid 'allow-git=$ALLOW_GIT' from your npm config (npm >= 12 wants all|none|root)."
+    ALLOW_GIT=""
     ;;
 esac
+if [ "$ALLOW_GIT" != "all" ]; then
+  npm config set allow-git all >/dev/null 2>&1 || true
+fi
 
 # Capture npm's global prefix NOW, while the CWD is valid and before any
 # cleanup — the PATH hint at the end must not call npm again.

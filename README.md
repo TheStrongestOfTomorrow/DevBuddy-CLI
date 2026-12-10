@@ -1,12 +1,12 @@
 # devbuddy
 
-> **v1.6.0** — AI-powered dev CLI with unified chat + agent REPL, **native tool calling (OpenAI + Anthropic) with automatic text fallback**, **streaming responses**, **measured token-usage tracking**, **live UI themes (dark/light/auto)**, **thinking mode toggle**, **DevBuddy as an MCP server**, **phone control (ADB/Shizuku)**, **Ollama support (no API key needed)**, 17 providers incl. **OpenCode Zen & OpenCode Go**, sub-agents, **commit/review/doctor/features/usage** commands, and dual-channel auto-update. Inspired by Gemini CLI, Qwen CLI, OpenClaude, Hermes, Aider, Cline, ClosePaw — still smaller than all of them.
+> **v1.6.1** — AI-powered dev CLI with unified chat + agent REPL, **native tool calling (OpenAI + Anthropic) with automatic text fallback**, **streaming responses**, **measured token-usage tracking**, **live UI themes (dark/light/auto)**, **thinking mode toggle**, **DevBuddy as an MCP server**, **phone control (ADB/Shizuku)**, **Ollama support (no API key needed)**, 17 providers incl. **OpenCode Zen & OpenCode Go**, sub-agents, **commit/review/doctor/features/usage** commands, and dual-channel auto-update. Inspired by Gemini CLI, Qwen CLI, OpenClaude, Hermes, Aider, Cline, ClosePaw — still smaller than all of them.
 
-[![Version](https://img.shields.io/badge/version-1.6.0-cyan)](#)
+[![Version](https://img.shields.io/badge/version-1.6.1-cyan)](#)
 [![License](https://img.shields.io/badge/license-MIT-blue)](#)
 [![Node](https://img.shields.io/badge/node-%3E%3D18-green)](#)
 
-🆕 **Latest: v1.6.0** — Termux installer fix (copy install, working wrapper, no CWD crash). [What's new](#whats-new-in-v160) · [Release history](#release-history) · [CHANGELOG](./CHANGELOG.md)
+🆕 **Latest: v1.6.1** — Termux installer fix (copy install, working wrapper, no CWD crash). [What's new](#whats-new-in-v161) · [Release history](#release-history) · [CHANGELOG](./CHANGELOG.md)
 
 ---
 

@@ -26,10 +26,15 @@ import { getVersion } from "../ui.js";
 const REPO = "TheStrongestOfTomorrow/DevBuddy-CLI";
 const RAW_BASE = `https://raw.githubusercontent.com/${REPO}/main`;
 const RELEASES_URL = `https://api.github.com/repos/${REPO}/releases/latest`;
-const INSTALL_CMD_FALLBACK = `npm install -g ${REPO}`;
-// v1.6.0: pinned fallback — install the exact version we just checked, not "latest"
+const INSTALL_CMD_FALLBACK = `npm install -g github:${REPO}#v1.6.0`;
+const TARBALL_FALLBACK = (v) => `npm install -g https://github.com/${REPO}/archive/refs/tags/v${v}.tar.gz`;
+// v1.6.0: pinned fallback — was `${REPO}@${version}` which npm parses as a FILE PATH (ENOENT)
+// v1.6.1: use github:#v tag syntax, which respects allow-git
 function getPinnedInstallCmd(version) {
-  return version ? `npm install -g ${REPO}@${version}` : INSTALL_CMD_FALLBACK;
+  return version ? `npm install -g github:${REPO}#v${version}` : INSTALL_CMD_FALLBACK;
+}
+function getTarballCmd(version) {
+  return version ? TARBALL_FALLBACK(version) : INSTALL_CMD_FALLBACK;
 }
 
 const ONE_HOUR_MS = 60 * 60 * 1000;
@@ -120,11 +125,38 @@ async function fetchPackagesManifest(version) {
   return null;
 }
 
+function ensureAllowGit() {
+  try {
+    const cur = execSync("npm config get allow-git", { encoding: "utf8", stdio: ["pipe", "pipe", "pipe"], timeout: 3000 }).trim();
+    if (cur === "true" || cur === "false") {
+      execSync("npm config delete allow-git", { stdio: "pipe", timeout: 3000 });
+    }
+    // npm 12+ defaults to blocking git packages (EALLOWGIT). DevBuddy installs from GitHub via git.
+    if (cur !== "all") {
+      execSync("npm config set allow-git all", { stdio: "pipe", timeout: 3000 });
+    }
+  } catch {}
+}
+
 function runShell(cmd) {
   try {
     execSync(cmd, { stdio: "inherit", timeout: 120_000 });
     return true;
   } catch (e) {
+    // If the failure is EALLOWGIT (npm 12+ blocking github: installs), retry after fixing allow-git.
+    const msg = e?.message || String(e);
+    const stderr = e?.stderr ? String(e.stderr) : "";
+    if (/EALLOWGIT|allow-git/i.test(msg) || /EALLOWGIT|allow-git/i.test(stderr)) {
+      ui.warn("npm blocked git install (allow-git). fixing npm config and retrying…");
+      ensureAllowGit();
+      try {
+        execSync(cmd, { stdio: "inherit", timeout: 120_000 });
+        return true;
+      } catch (e2) {
+        ui.error(`command failed: ${e2.message}`);
+        return false;
+      }
+    }
     ui.error(`command failed: ${e.message}`);
     return false;
   }
@@ -268,9 +300,21 @@ export async function checkForUpdates(opts = {}) {
     }
 
     // Fallback: npm install from releases (pinned to the checked version)
+    // Try github: specifier first (needs allow-git), then tarball if it fails.
     const pinnedCmd = getPinnedInstallCmd(latest.version);
+    const tarballCmd = getTarballCmd(latest.version);
     ui.muted(`  running: ${pinnedCmd}`);
-    const ok = runShell(pinnedCmd);
+    let ok = runShell(pinnedCmd);
+    if (!ok && tarballCmd !== pinnedCmd) {
+      ui.muted(`  github: install failed — trying tarball…`);
+      ui.muted(`  running: ${tarballCmd}`);
+      ok = runShell(tarballCmd);
+    }
+    if (!ok) {
+      ui.warn("  both releases channels failed.");
+      ui.muted("  last resort — works everywhere (Termux too):");
+      ui.muted("    curl -fsSL https://raw.githubusercontent.com/TheStrongestOfTomorrow/DevBuddy-CLI/main/scripts/install.sh | bash");
+    }
     if (ok) {
       const manifest = await fetchPackagesManifest(latest.version);
       if (manifest) installManifestPackages(manifest);

@@ -476,6 +476,30 @@ function checkActAsMcp(cfg) {
     "devbuddy config set experimentalActAsMcp true");
 }
 
+function checkTermux() {
+  const prefix = process.env.PREFIX || "";
+  const isTermux = prefix.includes("com.termux") || prefix.includes("termux");
+  if (!isTermux) {
+    if (prefix) return row("extras", "termux", "termux", "ok", `PREFIX=${prefix} (not Termux)`);
+    return row("extras", "termux", "termux", "ok", "not Termux — desktop/server PATH");
+  }
+  const pathEnv = process.env.PATH || "";
+  const hasPrefixBin = pathEnv.split(":").includes(`${prefix}/bin`);
+  if (!hasPrefixBin) {
+    return row("extras", "termux", "termux", "broken",
+      `Termux PREFIX=${prefix} but ${prefix}/bin not in PATH — bin won't be found`,
+      `export PATH="$PREFIX/bin:$PATH"  (add to ~/.bashrc)`);
+  }
+  try {
+    execSync("command -v devbuddy", { stdio: "pipe", timeout: 2000 });
+    return row("extras", "termux", "termux", "ok", `Termux ${prefix}/bin in PATH + devbuddy found`);
+  } catch {
+    return row("extras", "termux", "termux", "broken",
+      "Termux but devbuddy not in PATH — install missing",
+      "curl -fsSL https://raw.githubusercontent.com/TheStrongestOfTomorrow/DevBuddy-CLI/main/scripts/install.sh | bash");
+  }
+}
+
 // --- collect + render ------------------------------------------------------
 
 function summarize(rows) {
@@ -510,10 +534,11 @@ async function collectRows(cfg, opts) {
   rows.push(checkCommandGuard(cfg));
   rows.push(checkPhone(cfg));
 
-  // extras (5)
+  // extras (6)
   rows.push(checkUpdater(cfg));
   rows.push(await checkNetwork());
   rows.push(checkGit());
+  rows.push(checkTermux());
   rows.push(checkRemote(cfg));
   rows.push(checkActAsMcp(cfg));
 

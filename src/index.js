@@ -31,13 +31,14 @@ import { register as registerPhone }      from "./commands/phone.js";
 import { register as registerFeatures }   from "./commands/features.js";
 import { register as registerBenchmark }  from "./commands/benchmark.js";
 import { register as registerUsage }      from "./commands/usage.js";
+import { register as registerCompletion } from "./commands/completion.js";
 import { recordCommand }                  from "./commands/history.js";
 import { launchUnified }                  from "./commands/repl.js";
 import { debugLog }                       from "./debug.js";
 
 const SKIP_UPDATE_FOR = new Set([
   "onboard", "update", "auth", "config", "todo", "chat", "init", "help", "mcp", "remote",
-  "act-as-mcp", "commit", "review", "doctor", "history", "features", "phone", "benchmark",
+  "act-as-mcp", "commit", "review", "doctor", "history", "features", "phone", "benchmark", "completion",
   undefined,
 ]);
 
@@ -74,6 +75,7 @@ export function run() {
       "  auth                    Manage API keys and custom providers across providers.\n" +
       "  benchmark               Benchmark response latency across configured providers.\n" +
       "  usage                   Token usage per provider/model (measured from API responses).\n" +
+      "  completion              Generate shell completion script (bash|zsh|fish).\n" +
       "  config                  View, edit, export, and import settings.\n" +
       "  update                  Check for and install updates.\n\n" +
       "Providers: OpenCode Zen · OpenCode Go · HuggingFace (free) · OpenAI · Anthropic · Google Gemini (free tier) · DeepSeek · xAI Grok · Groq (free) · OpenRouter · Ollama · Together · Mistral · Cohere · Cerebras (free) · Perplexity · GitHub Models (free) + Custom Providers\n" +
@@ -155,6 +157,7 @@ export function run() {
   registerFeatures(program);
   registerBenchmark(program);
   registerUsage(program);
+  registerCompletion(program);
 
   const cmdName = process.argv[2] && !process.argv[2].startsWith("-") ? process.argv[2] : undefined;
   const cfg = loadConfig();

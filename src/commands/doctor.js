@@ -20,7 +20,8 @@ export function register(program) {
     .command("doctor")
     .description("Diagnose common setup issues.")
     .option("--json", "Print a machine-readable JSON report (for scripts / GitHub issues).")
-    .action((opts) => {
+    .option("--fix", "Auto-fix safe issues (chmod 600 config, remove bad npm allow-git).")
+    .action(async (opts) => {
       checks.length = 0;
 
       // 1. Node version
@@ -122,13 +123,55 @@ export function register(program) {
         warn("Git", "not installed (some agent tools won't work)");
       }
 
-      // 11. Experimental flags
+      // 11. Termux / PATH sanity (v1.6.0)
+      try {
+        const prefix = process.env.PREFIX || "";
+        const isTermux = prefix.includes("com.termux") || prefix.includes("termux");
+        if (isTermux) {
+          ok("Termux", `detected PREFIX=${prefix}`);
+          const pathEnv = process.env.PATH || "";
+          if (pathEnv.split(":").includes(`${prefix}/bin`)) {
+            ok("Termux PATH", `${prefix}/bin in PATH`);
+          } else {
+            warn("Termux PATH", `${prefix}/bin not in PATH — add: export PATH="$PREFIX/bin:$PATH"`);
+          }
+          try {
+            execSync("command -v devbuddy", { stdio: "pipe", timeout: 2000 });
+            ok("Termux bin", "devbuddy found in PATH");
+          } catch {
+            err("Termux bin", "devbuddy not found in PATH — re-run: curl -fsSL https://raw.githubusercontent.com/TheStrongestOfTomorrow/DevBuddy-CLI/main/scripts/install.sh | bash");
+          }
+        } else if (prefix) {
+          ok("PREFIX", prefix);
+        }
+      } catch {}
+
+      // 12. Experimental flags
       const cfg = loadConfig();
       if (cfg.experimentalRemoteAI) warn("experimentalRemoteAI", "enabled (experimental)");
       if (cfg.experimentalActAsMcp) warn("experimentalActAsMcp", "enabled (experimental)");
 
       const errs = checks.filter((c) => c.status === "err").length;
       const warns = checks.filter((c) => c.status === "warn").length;
+
+      if (opts.fix) {
+        let fixed = 0;
+        try {
+          // chmod 600 config.json if loose
+          if (existsSync(CONFIG_FILE) && process.platform !== "win32") {
+            const { statSync, chmodSync } = await import("node:fs");
+            const mode = statSync(CONFIG_FILE).mode & 0o777;
+            if (mode & 0o077) { chmodSync(CONFIG_FILE, 0o600); fixed++; ui.ok(`fixed config perms: ${mode.toString(8)} → 600`); }
+          }
+        } catch {}
+        try {
+          const out = execSync("npm config get allow-git", { encoding: "utf8", stdio: "pipe", timeout: 3000 }).trim();
+          if (out === "true" || out === "false") { execSync("npm config delete allow-git", { stdio: "pipe" }); fixed++; ui.ok("removed invalid npm allow-git (use 'all' instead)"); }
+        } catch {}
+        if (fixed === 0) ui.muted("nothing to fix — already clean");
+        else ui.ok(`${fixed} fix(es) applied. re-run: devbuddy doctor`);
+        return;
+      }
 
       // --json: print ONLY JSON (must parse cleanly with JSON.parse).
       if (opts.json) {

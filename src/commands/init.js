@@ -8,6 +8,7 @@ export function register(program) {
     .command("init")
     .description("Create a DEVBUDDY.md template in the current directory. This file becomes project context for all AI commands.")
     .option("--force", "Overwrite if DEVBUDDY.md already exists.")
+    .option("--termux", "Include Termux/phone notes in the template.")
     .action((opts) => {
       const existing = findDevbuddyMd();
       if (existing && existing.source === "project" && !opts.force) {
@@ -15,7 +16,7 @@ export function register(program) {
         ui.muted("  re-run with --force to overwrite.");
         return;
       }
-      const result = createTemplate();
+      const result = createTemplate(undefined, { termux: !!opts.termux });
       if (result.created) {
         ui.ok(`created: ${result.path}`);
         ui.blank();

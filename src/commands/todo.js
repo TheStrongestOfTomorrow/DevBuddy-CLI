@@ -207,6 +207,26 @@ export function register(program) {
       ui.ok(`cleared ${before - kept.length} completed todo(s).`);
     });
 
+  todo
+    .command("export [file]")
+    .description("Export todos as Markdown or JSON (with --json).")
+    .option("--json", "Output JSON instead of Markdown.")
+    .action((file, opts) => {
+      const todos = loadTodos();
+      if (opts.json) {
+        const out = JSON.stringify(todos, null, 2);
+        if (file) { import("node:fs").then(({ writeFileSync }) => writeFileSync(file, out)); ui.ok(`exported ${todos.length} todos to ${file}`); }
+        else console.log(out);
+        return;
+      }
+      let md = `# Todos (${new Date().toISOString().slice(0,10)})\n\n`;
+      for (const t of filterAndSort(todos)) {
+        md += `- [${t.done ? "x" : " "}] **${t.priority||"medium"}** #${t.id}: ${t.text}${t.done ? " (done)" : ""}\n`;
+      }
+      if (file) { import("node:fs").then(({ writeFileSync }) => writeFileSync(file, md)); ui.ok(`exported ${todos.length} todos to ${file}`); }
+      else console.log(md);
+    });
+
   // Default action when no subcommand: list
   todo.action(() => {
     renderTodos(filterAndSort(loadTodos()));

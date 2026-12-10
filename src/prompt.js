@@ -40,11 +40,13 @@ export function systemPromptSuffix(cwd = process.cwd()) {
 }
 
 // Create a template DEVBUDDY.md in the CWD.
-export function createTemplate(cwd = process.cwd()) {
+export function createTemplate(cwd = process.cwd(), opts = {}) {
   const target = join(cwd, PROJECT_FILE);
   if (existsSync(target)) {
     return { created: false, path: target, reason: "already exists" };
   }
+  const isTermux = opts.termux || (process.env.PREFIX || "").includes("termux");
+  const extra = isTermux ? `\n## Termux / Phone notes\n\n- This project runs in Termux on Android. Use Termux-friendly paths ($PREFIX, ~/storage).\n- \`devbuddy --phone\` is available when Ollama is local — no cloud keys on phone.\n- Prefer \`npm install --no-save\` for quick spikes; commit only what's needed.\n` : "";
   const template = `# DEVBUDDY.md
 
 > Project-specific context for devbuddy. The contents of this file are added
@@ -82,7 +84,7 @@ export function createTemplate(cwd = process.cwd()) {
 - Concise answers. No preamble.
 - When showing code, include the file path as a comment on the first line.
 - When fixing a bug, explain the root cause in one sentence before the fix.
-`;
+${extra}`;
   writeFileSync(target, template);
   return { created: true, path: target };
 }
